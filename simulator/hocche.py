@@ -1,0 +1,209 @@
+"""实战何切。基准按场况单独定，不把 expectimax 的选择当作答案。"""
+
+from __future__ import annotations
+
+import random
+from collections import deque
+
+from .agent import Expectimax, Greedy, TurnView, _ukeire, _without
+from .game import Game, River
+from .hand import is_agari_shape
+from .shanten import shanten
+from .tiles import counts_of, parse_tile
+
+
+def _take(pool: list, token: str):
+    aka = token.endswith("*")
+    kind = parse_tile(token[:-1] if aka else token, 0).kind
+    for index, tile in enumerate(pool):
+        if tile.kind == kind and tile.aka == aka:
+            return pool.pop(index)
+    raise KeyError(token)
+
+
+def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...] = (), dora: str | None = None, scores=None, kyoku: int = 0, wall: int | None = None):
+    game = Game(scores=scores, kyoku=kyoku, dealer=0, rng=random.Random(0))
+    pool: list = []
+    for seat in game.players:
+        pool.extend(seat.hand)
+        seat.hand.clear()
+        seat.first_action = False
+    pool.extend(game.live)
+    game.live.clear()
+    if dora:
+        indicator = _take(pool, dora)
+        game.dead[5] = indicator
+    who = game.players[0]
+    for token in hand.split():
+        who.hand.append(_take(pool, token))
+    if len(who.hand) != 14:
+        raise ValueError(f"手牌是 {len(who.hand)} 张")
+    for seat, spec in (rivers or {}).items():
+        tiles = [_take(pool, token) for token in spec.split()]
+        for index, tile in enumerate(tiles):
+            declared = seat in riichi and index == len(tiles) - 1
+            game.players[seat].river.append(River(tile, riichi=declared))
+    for seat in riichi:
+        game.players[seat].riichi = True
+    for seat in range(1, 4):
+        while len(game.players[seat].hand) < 13:
+            game.players[seat].hand.append(pool.pop())
+    game.live = deque(pool if wall is None else list(pool)[:wall])
+    game.current = 0
+    game.phase = "turn"
+    game.can_tsumo = True
+    game.last_draw = who.hand[-1]
+    game.finished = False
+    return game
+
+
+def _view(game: Game) -> TurnView:
+    actions = [action for action in game.legal_actions(0) if action.__class__.__name__ == "Discard"]
+    return TurnView(game, 0, actions)
+
+
+def _name(game: Game, action) -> str:
+    tile = next(tile for tile in game.players[0].hand if tile.uid == action.uid)
+    return tile.name() + (" 立直" if action.riichi else "")
+
+
+def _ryanmen(kinds: set[int]) -> bool:
+    for kind in kinds:
+        if kind < 27 and kind % 9 <= 5 and kind + 3 in kinds:
+            return True
+    return False
+
+
+def _waits_of(counts: list[int]) -> set[int]:
+    ready = set()
+    for kind in range(34):
+        if counts[kind] >= 4:
+            continue
+        counts[kind] += 1
+        if is_agari_shape(tuple(counts), 4):
+            ready.add(kind)
+        counts[kind] -= 1
+    return ready
+
+
+def _good_mass(game: Game, action) -> float:
+    hand = _without(game, 0, action)
+    counts = counts_of(hand)
+    distance = shanten(counts, 4)
+    if distance <= 0:
+        return 8.0 if _ryanmen(_waits_of(counts)) else 1.0
+    kind = next(tile.kind for tile in game.players[0].hand if tile.uid == action.uid)
+    total, mask = _ukeire(game, 0, hand, kind)
+    if distance > 1:
+        return float(total)
+    mass = 0.0
+    for accept, copies in enumerate(mask):
+        if copies <= 0:
+            continue
+        counts[accept] += 1
+        ready = _waits_of(counts) if sum(counts) == 13 else set()
+        counts[accept] -= 1
+        mass += copies * (1.0 if _ryanmen(ready) else 0.25)
+    return mass
+
+
+def _candidates(game: Game, view: TurnView):
+    rows = []
+    for action in view.actions:
+        if action.riichi:
+            continue
+        core = view._core_of(action)
+        rows.append((action, core["distance"], view._ukeire(action), core["loss"], _good_mass(game, action)))
+    return rows
+
+
+CASES = [
+    ("牌效", "完整的一万到九万再加对子和搭子", "1m 2m 3m 4m 5m 6m 7m 8m 9m 2p 2p 3s 5s 7s", {}, (), None, None, 0),
+    ("牌效", "顺子和对子已经够，多一张九索", "2m 3m 4m 5m 6m 7m 3p 4p 5p 6s 7s 9s E E", {}, (), None, None, 0),
+    ("牌效", "两面搭子旁边多一张孤张", "3m 4m 5m 6m 7m 2p 3p 4p 5p 6p 4s 5s 6s 9m", {}, (), None, None, 0),
+    ("牌效", "七对倾向，拆掉单张字", "2m 2m 5m 5m 8m 8m 3p 3p 6p 6p 4s 4s E W", {}, (), None, None, 0),
+    ("牌效", "杯口旁边多一张九索", "2m 2m 3m 3m 4m 4m 6p 7p 8p 3s 4s 5s 6s 9s", {}, (), None, None, 0),
+    ("牌效", "役牌对子已经够，孤张北是多余的", "2m 3m 4m 5m 6m 7m 3p 4p 6s 7s 8s P P N", {}, (), None, None, 0),
+    ("好型", "复合形里直接听两面", "2m 3m 4m 4m 5m 6m 7m 3p 4p 5p 3s 4s 5s 7s", {}, (), None, None, 0),
+    ("好型", "四五六万重复，拆掉比较不容易做出两面", "3m 4m 5m 5m 6m 7m 2p 2p 5p 6p 7p 3s 4s 6s", {}, (), None, None, 0),
+    ("好型", "索子一连串，边张进张多但愚形", "2m 3m 4m 6p 7p 8p 2s 3s 4s 5s 6s 7s 8s 9s", {}, (), None, None, 0),
+    ("好型", "对子很多，拆对子进张广，留对子才能两面", "3m 3m 4m 5m 6m 7m 4p 4p 5p 6p 2s 2s 3s 4s", {}, (), None, None, 0),
+    ("立直", "没有役的两面，应该立直", "1m 2m 3m 9m 9m 2p 3p 7p 7p 7p 6s 7s 8s 1s", {}, (), None, None, 0),
+    ("立直", "没有役的嵌张，仍然只能靠立直荣和", "1m 2m 3m 7m 9m 9m 4p 6p 2s 3s 4s 6s 7s 8s", {}, (), None, None, 0),
+    ("立直", "断幺两面，东场没人立直", "2m 3m 4m 5m 6m 7m 2p 3p 4p 5p 5p 6s 7s 9s", {}, (), None, None, 0),
+    ("默听", "断幺两面，对家已经立直，打现物会拆听", "2m 3m 4m 5m 6m 7m 2p 3p 4p 5p 5p 6s 7s 9s", {1: "1m 9m 1p 9p 1s 9s E S W 4m"}, (1,), None, [25000, 25000, 25000, 25000], 0),
+    ("默听", "南场领先，白已经是刻子", "2m 3m 4m 5m 6m 7m 2p 3p P P P 4s 5s 9m", {}, (), None, [42000, 20000, 20000, 20000], 4),
+    ("默听", "平和断幺，牌山已经不多", "2m 3m 4m 5m 6m 7m 3p 4p 5p 6s 7s 8s 2s 9p", {}, (), None, None, 5, 8),
+    ("防守", "对家立直，手里有他的现物", "2m 3m 4m 5m 6m 7m 8m 2p 3p 4p 6p 4s 5s 6s", {1: "9m 8m 1p 2p 7p 8p 1s 9s E N 6p"}, (1,), None, None, 0),
+    ("防守", "两家立直，现物是字牌", "3m 4m 5m 6m 7m 2p 3p 4p 5p 3s 4s 5s E W", {1: "1m 2m 9m 8p 9p 2s 8s S N W"}, (1,), None, None, 0),
+    ("防守", "现物只有三张进张，宽两面有八张", "2m 3m 4m 5m 6m 7m 4p 5p 6p 3s 4s 5s 8s 1m", {2: "9p 9s E S W P F C 1m"}, (2,), None, None, 0),
+    ("宝牌", "宝牌是五索，拆五索还是拆孤张", "2m 3m 4m 5m 6m 7m 3p 4p 5p 5s 5s 6s 7s 9m", {}, (), "4s", None, 0),
+    ("宝牌", "赤五在顺子里，旁边有一张普通五", "2m 3m 4m 5m* 6m 7m 2p 3p 4p 6s 7s 8s 9s E", {}, (), "4m", None, 0),
+    ("宝牌", "宝牌对子，拆开会掉两张宝牌", "2m 3m 4m 6p 6p 7p 8p 3s 4s 5s 6s 7s 9m 1p", {}, (), "5p", None, 0),
+]
+
+
+def _plain(game, action) -> str:
+    return _name(game, action).replace(" 立直", "")
+
+
+def _best_rows(rows, key):
+    floor = min(row[1] for row in rows)
+    pool = [row for row in rows if row[1] == floor]
+    best = max(key(row) for row in pool)
+    return [row for row in pool if key(row) == best]
+
+
+def main() -> None:
+    greedy = Greedy()
+    search = Expectimax()
+    tile_hit = {"贪心": {}, "搜索": {}}
+    riichi_hit = {"贪心": {}, "搜索": {}}
+    tile_n = {}
+    riichi_n = {}
+    lines = []
+    for row in CASES:
+        group, title, hand, rivers, riichi, dora, scores, kyoku = row[:8]
+        game = pose(hand, rivers, riichi, dora, scores, kyoku, row[8] if len(row) > 8 else None)
+        view = _view(game)
+        rows = _candidates(game, view)
+        wanted = _best_rows(rows, (lambda row: row[4]) if group == "好型" else (lambda row: row[2]))
+        names = {_plain(game, row[0]) for row in wanted}
+        choices = {"贪心": greedy.choose(view), "搜索": search.choose(view)}
+        tile_n[group] = tile_n.get(group, 0) + 1
+        marks = []
+        for name, action in choices.items():
+            ok = _plain(game, action) in names
+            tile_hit[name][group] = tile_hit[name].get(group, 0) + ok
+            marks.append(f"{name}{'同牌' if ok else '换牌'} {_name(game, action)}")
+        line = f"{group} {title} 基准 {'/'.join(sorted(names))} " + " ".join(marks)
+        if group in ("立直", "默听"):
+            expect = group == "立直"
+            riichi_n[group] = riichi_n.get(group, 0) + 1
+            flags = []
+            for name, action in choices.items():
+                ok = action.riichi == expect
+                riichi_hit[name][group] = riichi_hit[name].get(group, 0) + ok
+                flags.append(f"{name}{'立了' if action.riichi else '没立'}")
+            line += " 期望" + ("立直" if expect else "默听") + " " + " ".join(flags)
+        lines.append(line)
+        if any(_plain(game, action) not in names for action in choices.values()):
+            shown = []
+            for action, distance, useful, loss, mass in sorted(rows, key=lambda row: (row[1], -row[2]))[:4]:
+                shown.append(f"{_plain(game, action)} 向听{distance} 进张{useful} 危险{loss:.0f} 好型{mass:.1f} 值{view._value(action):.0f}")
+            lines.append("  " + " | ".join(shown))
+    print("\n".join(lines))
+    print()
+    for name in ("贪心", "搜索"):
+        parts = [f"{group} {tile_hit[name].get(group, 0)}/{count}" for group, count in tile_n.items()]
+        correct = sum(tile_hit[name].values())
+        print(f"{name}切牌 {' '.join(parts)} 合计 {correct}/{sum(tile_n.values())}")
+    print()
+    for name in ("贪心", "搜索"):
+        parts = [f"{group} {riichi_hit[name].get(group, 0)}/{count}" for group, count in riichi_n.items()]
+        correct = sum(riichi_hit[name].values())
+        print(f"{name}立直 {' '.join(parts)} 合计 {correct}/{sum(riichi_n.values())}")
+
+
+if __name__ == "__main__":
+    main()

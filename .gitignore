@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+teacher/Mortal-S42/runtime/target/
+teacher/Mortal-S42/.cache/

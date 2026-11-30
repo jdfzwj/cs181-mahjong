@@ -1,0 +1,250 @@
+{
+  "scope": "historical evaluation summaries; no raw games or seed identifiers",
+  "comparisons": {
+    "s42_vs_h20": {
+      "protocol": {
+        "design": "reciprocal one-versus-three with identical seed blocks and four-seat rotation",
+        "seed_blocks": 2500,
+        "games_per_direction": 10000,
+        "confidence_interval": "normal 95% CI over paired seed-block differences",
+        "mortal_amp": false,
+        "mortal_rule_based_agari_guard": false,
+        "rank_points": [
+          90.0,
+          45.0,
+          0.0,
+          -135.0
+        ]
+      },
+      "paired_deltas": {
+        "first_minus_second_average_rank": {
+          "mean": -0.0167,
+          "95ci": [
+            -0.04224071529392805,
+            0.008840715293928051
+          ]
+        },
+        "first_minus_second_average_rank_point": {
+          "mean": -0.9585,
+          "95ci": [
+            -2.9016696623754887,
+            0.9846696623754886
+          ]
+        }
+      },
+      "first_average_rank": 2.4905,
+      "second_average_rank": 2.5072,
+      "models": {
+        "first": {
+          "name": "S42.8k",
+          "sha256": "b1acaf81cadf980525d6a5fa0231f9100545373eeeb6cb5e5f8e72936d5fb116"
+        },
+        "second": {
+          "name": "H20k",
+          "description": "Direct parent; Phase H checkpoint at 20000 optimizer updates",
+          "sha256": "906f8f450b6b9dff785ff7b983192b42bd5ba50e20f855b8b7000fdb887f83c0"
+        }
+      },
+      "simulator": {
+        "name": "nissymori/mahjax",
+        "git_commit": "52228723901a4ace44b745afd25141acc25405ec",
+        "git_diff_sha256": "58b9a70eebd6eac917d60e584d8f9df6d48653fe9cbb7959ac049354d84cb938",
+        "jax_backend": "cpu",
+        "round_mode": "half",
+        "round_limit_override": 7,
+        "next_round_style": "dummy_share",
+        "rules": "red_mahjong default GameConfig"
+      },
+      "bridge": {
+        "runner_sha256": "7342d1d3d180ef2459679440751e029d8ecb093691af7416a4d6730c1804cfdf",
+        "legality_policy": "MahJax owns actions except RON is suppressed when libriichi's MJAI state independently establishes furiten"
+      }
+    }
+  },
+  "offline": [
+    {
+      "checkpoint": "step-000010000",
+      "eligible": false,
+      "diagnostics": {
+        "majsoul-a-plus.action_top1_agreement.delta": 0.0016455078124999467,
+        "majsoul-a-plus.dqn_loss.relative": 0.03587561444897025,
+        "majsoul-a-plus.next_rank_loss.relative": -0.00011305559778229668,
+        "majsoul-a-plus.q_mean.absolute_delta": 0.008040275471284985,
+        "majsoul-a-plus.q_std.ratio": 1.033947629701659,
+        "majsoul-a-plus.significant_primary_improvement": 1.0,
+        "tenhou-2018.action_top1_agreement.delta": -0.0008642578125001021,
+        "tenhou-2018.dqn_loss.relative": 0.06939239918750029,
+        "tenhou-2018.next_rank_loss.relative": -0.0004018435911214979,
+        "tenhou-2018.q_mean.absolute_delta": 0.01529525657650083,
+        "tenhou-2018.q_std.ratio": 1.0548392883403046,
+        "tenhou-modern.action_top1_agreement.delta": -0.0003173828124999334,
+        "tenhou-modern.dqn_loss.relative": 0.050845646076521867,
+        "tenhou-modern.next_rank_loss.relative": 9.063113060259198e-05,
+        "tenhou-modern.q_mean.absolute_delta": 0.011488182221073657,
+        "tenhou-modern.q_std.ratio": 1.047771897951186
+      }
+    },
+    {
+      "checkpoint": "final-000042800",
+      "eligible": true,
+      "diagnostics": {
+        "majsoul-a-plus.action_top1_agreement.delta": 0.00175292968749996,
+        "majsoul-a-plus.dqn_loss.relative": -0.021116590912452327,
+        "majsoul-a-plus.next_rank_loss.relative": -0.0024427985306325617,
+        "majsoul-a-plus.q_mean.absolute_delta": 0.011253173698205502,
+        "majsoul-a-plus.q_std.ratio": 0.9782491367935667,
+        "majsoul-a-plus.significant_primary_improvement": 1.0,
+        "tenhou-2018.action_top1_agreement.delta": -9.76562500010214e-06,
+        "tenhou-2018.dqn_loss.relative": -0.004530161007522682,
+        "tenhou-2018.next_rank_loss.relative": -0.0023844742142671294,
+        "tenhou-2018.q_mean.absolute_delta": 0.006895160676212982,
+        "tenhou-2018.q_std.ratio": 0.9960770740733804,
+        "tenhou-modern.action_top1_agreement.delta": -0.00028808593749996003,
+        "tenhou-modern.dqn_loss.relative": 0.00012063160382491667,
+        "tenhou-modern.next_rank_loss.relative": -0.0015664080272289604,
+        "tenhou-modern.q_mean.absolute_delta": 0.006967271878384054,
+        "tenhou-modern.q_std.ratio": 0.9952832359148693
+      }
+    }
+  ],
+  "community_benchmark": {
+    "experiment_date": "2026-08-22",
+    "reported_raw_log_recheck_date": "2026-09-06",
+    "evidence_level": "reported aggregate results; original logs not included or reprocessed in this release",
+    "source_report_sha256": "1343bd93f8748ef906fa7771f4ad05b922412bfe80c053cd3e0d15e68cfa78d8",
+    "s42_original_checkpoint_sha256": "b1acaf81cadf980525d6a5fa0231f9100545373eeeb6cb5e5f8e72936d5fb116",
+    "protocol": {
+      "rules": "four-player hanchan; libriichi BatchGame::tenhou_hanchan",
+      "design": "2v2; same model in opposite seats; two mirrored games per seed with sides swapped",
+      "seed_groups_per_comparison": 1000,
+      "games_per_comparison": 2000,
+      "seat_results_per_model_per_comparison": 4000,
+      "greedy": true,
+      "boltzmann_epsilon": 0,
+      "boltzmann_temp": 1,
+      "top_p": 1,
+      "device": "CUDA",
+      "amp": true,
+      "quick_eval": true,
+      "rule_based_agari_guard": true,
+      "rank_points": [
+        90,
+        45,
+        0,
+        -135
+      ],
+      "tie_break": "descending final score, then ascending seat index",
+      "reported_ci_method": "20,000 bootstrap replicates resampling complete hanchans individually",
+      "reported_ci_resampling_unit": "hanchan, not the two-game mirrored seed group",
+      "seed_group_reanalysis_available": false
+    },
+    "comparisons": [
+      {
+        "opponent_label": "model_v4_20240308_best_min.pth",
+        "opponent_checkpoint_file": "model_v4_20240308_best_min.pth",
+        "opponent_checkpoint_sha256": "0a88ddad649804d085491b5397d895f596b0e55f30632c549ea145bb44786563",
+        "models": {
+          "S42.8k": {
+            "seat_results": 4000,
+            "average_rank": 2.48025,
+            "rank_counts_derived_from_reported_rates": [
+              1057,
+              991,
+              926,
+              1026
+            ],
+            "rank_rates": [
+              0.26425,
+              0.24775,
+              0.2315,
+              0.2565
+            ],
+            "average_final_score": 25181.375
+          },
+          "model_v4_20240308_best_min.pth": {
+            "seat_results": 4000,
+            "average_rank": 2.51975,
+            "rank_counts_derived_from_reported_rates": [
+              943,
+              1009,
+              1074,
+              974
+            ],
+            "rank_rates": [
+              0.23575,
+              0.25225,
+              0.2685,
+              0.2435
+            ],
+            "average_final_score": 24799.625
+          }
+        },
+        "reported_opponent_minus_s42_average_rank": {
+          "mean": 0.0395,
+          "bootstrap_95ci": [
+            -0.017,
+            0.096
+          ],
+          "status": "reported; not recomputed from raw logs in this package"
+        }
+      },
+      {
+        "opponent_label": "model_v4_20240308_mortal_min.pth",
+        "opponent_checkpoint_file": "model_v4_20240308_mortal_min.pth",
+        "opponent_checkpoint_sha256": "baadf596d6c59791cda37c04165a84d21315bd34bc400173e8ba1feb017cd6a2",
+        "models": {
+          "S42.8k": {
+            "seat_results": 4000,
+            "average_rank": 2.48475,
+            "rank_counts_derived_from_reported_rates": [
+              1051,
+              985,
+              938,
+              1026
+            ],
+            "rank_rates": [
+              0.26275,
+              0.24625,
+              0.2345,
+              0.2565
+            ],
+            "average_final_score": 25117.425
+          },
+          "model_v4_20240308_mortal_min.pth": {
+            "seat_results": 4000,
+            "average_rank": 2.51525,
+            "rank_counts_derived_from_reported_rates": [
+              949,
+              1015,
+              1062,
+              974
+            ],
+            "rank_rates": [
+              0.23725,
+              0.25375,
+              0.2655,
+              0.2435
+            ],
+            "average_final_score": 24866.825
+          }
+        },
+        "reported_opponent_minus_s42_average_rank": {
+          "mean": 0.0305,
+          "bootstrap_95ci": [
+            -0.026,
+            0.0875
+          ],
+          "status": "reported; not recomputed from raw logs in this package"
+        }
+      }
+    ],
+    "limitations": [
+      "Both reported intervals include zero. They do not establish a significant advantage.",
+      "The two mirrored games share a seed; a seed-group bootstrap has not been supplied or recomputed.",
+      "Opponent identity is fixed by the community checkpoint filename and SHA-256.",
+      "No community weights, raw games, full run logs, local paths or environment binaries are distributed.",
+      "The historical native module is not bound to an established source commit; the current release runtime is not proof of historical simulator equivalence.",
+      "The original report states raw-log verification passed; this release checks the supplied report, arithmetic and file integrity, not raw-log replay."
+    ]
+  }
+}

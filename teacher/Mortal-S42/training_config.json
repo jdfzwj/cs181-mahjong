@@ -1,0 +1,232 @@
+{
+  "scope": "historical training settings, not a runnable full-resume checkpoint",
+  "scheduler": "linear warmup then cosine; constant for stable380",
+  "weight_decay_scope": "Linear and Conv1d weight tensors only; other parameters use zero decay",
+  "model_only_stage_transition": {
+    "inherited": [
+      "mortal",
+      "current_dqn",
+      "aux_net"
+    ],
+    "reset": [
+      "optimizer",
+      "scheduler",
+      "scaler",
+      "stage_steps",
+      "best_perf"
+    ]
+  },
+  "stages": {
+    "phase_s": {
+      "selected_step": 42800,
+      "optimizer_type": "AdamW",
+      "saved_optimizer_learning_rates": [
+        2.0492466376194495e-06
+      ],
+      "configuration": {
+        "resnet": {
+          "conv_channels": 192,
+          "num_blocks": 40
+        },
+        "env": {
+          "gamma": 1,
+          "pts": [
+            6.0,
+            4.0,
+            2.0,
+            0.0
+          ]
+        },
+        "cql": {
+          "min_q_weight": 5
+        },
+        "aux": {
+          "next_rank_weight": 0.2
+        },
+        "freeze_bn": {
+          "mortal": false
+        },
+        "optim": {
+          "eps": 1e-08,
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "weight_decay": 0.01,
+          "max_grad_norm": 0,
+          "scheduler": {
+            "peak": 1e-05,
+            "final": 2e-06,
+            "warm_up_steps": 1000,
+            "max_steps": 45000,
+            "init": 5e-07
+          }
+        },
+        "control": {
+          "version": 4,
+          "online": false,
+          "batch_size": 4096,
+          "opt_step_every": 1,
+          "save_every": 400,
+          "enable_amp": true,
+          "enable_compile": true,
+          "enable_cudnn_benchmark": true
+        },
+        "dataset": {
+          "num_epochs": 1,
+          "file_batch_size": 4,
+          "reserve_ratio": 0.0,
+          "num_workers": 24,
+          "enable_augmentation": false,
+          "augmented_first": false
+        },
+        "zip_dataset": {
+          "seed": 20260819
+        }
+      }
+    },
+    "phase_h": {
+      "selected_step": 20000,
+      "optimizer_type": "AdamW",
+      "saved_optimizer_learning_rates": [
+        8.826052270299356e-06
+      ],
+      "configuration": {
+        "resnet": {
+          "conv_channels": 192,
+          "num_blocks": 40
+        },
+        "env": {
+          "gamma": 1,
+          "pts": [
+            6.0,
+            4.0,
+            2.0,
+            0.0
+          ]
+        },
+        "cql": {
+          "min_q_weight": 5
+        },
+        "aux": {
+          "next_rank_weight": 0.2
+        },
+        "freeze_bn": {
+          "mortal": false
+        },
+        "optim": {
+          "eps": 1e-08,
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "weight_decay": 0.01,
+          "max_grad_norm": 0,
+          "scheduler": {
+            "peak": 1e-05,
+            "final": 5e-06,
+            "warm_up_steps": 1000,
+            "max_steps": 60000,
+            "init": 1e-06
+          }
+        },
+        "control": {
+          "version": 4,
+          "online": false,
+          "batch_size": 4096,
+          "opt_step_every": 1,
+          "save_every": 400,
+          "enable_amp": true,
+          "enable_compile": true,
+          "enable_cudnn_benchmark": true
+        },
+        "dataset": {
+          "num_epochs": 1,
+          "file_batch_size": 4,
+          "reserve_ratio": 0.0,
+          "num_workers": 24,
+          "enable_augmentation": false,
+          "augmented_first": false
+        },
+        "zip_dataset": {
+          "seed": 20260819
+        }
+      }
+    },
+    "stable380": {
+      "selected_step": 380000,
+      "optimizer_type": "AdamW",
+      "saved_optimizer_learning_rates": [
+        0.0001
+      ],
+      "configuration": {
+        "resnet": {
+          "conv_channels": 192,
+          "num_blocks": 40
+        },
+        "env": {
+          "gamma": 1,
+          "pts": [
+            6.0,
+            4.0,
+            2.0,
+            0.0
+          ]
+        },
+        "cql": {
+          "min_q_weight": 5
+        },
+        "aux": {
+          "next_rank_weight": 0.2
+        },
+        "freeze_bn": {
+          "mortal": false
+        },
+        "optim": {
+          "eps": 1e-08,
+          "betas": [
+            0.9,
+            0.999
+          ],
+          "weight_decay": 0.1,
+          "max_grad_norm": 0,
+          "scheduler": {
+            "peak": 0.0001,
+            "final": 0.0001,
+            "warm_up_steps": 0,
+            "max_steps": 0
+          }
+        },
+        "control": {
+          "version": 4,
+          "online": false,
+          "batch_size": 4096,
+          "opt_step_every": 1,
+          "save_every": 400,
+          "enable_amp": true,
+          "enable_compile": true,
+          "enable_cudnn_benchmark": true
+        },
+        "dataset": {
+          "num_epochs": 1,
+          "file_batch_size": 4,
+          "reserve_ratio": 0.0,
+          "num_workers": 24,
+          "enable_augmentation": false,
+          "augmented_first": false
+        },
+        "zip_dataset": {
+          "seed": 20260817
+        }
+      }
+    }
+  },
+  "training_reward_model": {
+    "type": "GRP",
+    "hidden_size": 64,
+    "num_layers": 2,
+    "selected_training_step": 20000,
+    "sha256": "62311c00b3c7a84e6d10bd304a9b0f77e82cd1c6ee2a933cf5a5ec7c4ab026bd",
+    "required_for_inference": false
+  }
+}
