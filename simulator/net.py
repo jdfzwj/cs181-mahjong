@@ -130,6 +130,36 @@ class JudgmentNet(nn.Module):
         loss.backward()
         self.opt.step()
 
+    def pair_values(self, view, shown: Discard | None, table: TableView, target: torch.Tensor) -> tuple[float | None, float]:
+        with torch.no_grad():
+            threat = float(torch.nn.functional.mse_loss(self.threats(table), target))
+            margin = self._margin(view, shown)
+        if margin is None:
+            return None, threat
+        return float(margin), threat
+
+    def learn_pair(self, view, shown: Discard | None, table: TableView, target: torch.Tensor, threat_scale: float) -> None:
+        self.opt.zero_grad()
+        loss = threat_scale * torch.nn.functional.mse_loss(self.threats(table), target)
+        margin = self._margin(view, shown)
+        if margin is not None:
+            loss = loss + margin
+        loss.backward()
+        self.opt.step()
+
+    def _margin(self, view, shown: Discard | None) -> torch.Tensor | None:
+        actions = [action for action in view.actions if isinstance(action, Discard)]
+        if shown not in actions or len(actions) < 2:
+            return None
+        scores = torch.stack([self.forward(view.candidate(action)) for action in actions])
+        index = actions.index(shown)
+        loss = scores.new_zeros(())
+        for other in range(len(actions)):
+            if other == index:
+                continue
+            loss = loss + torch.relu(self.margin - (scores[index] - scores[other]))
+        return loss
+
 
 def public_table(game: Game, player: int) -> TableView:
     seats = tuple(_seat_row(game, (player + offset) % 4) for offset in (1, 2, 3))

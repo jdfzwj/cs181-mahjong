@@ -55,7 +55,14 @@ def _standard(key: tuple[int, ...], n_melds: int) -> int:
         consider(melds, partial, head)
         if index == 34 or melds >= n_melds:
             return
-        if n_melds - melds - 1 >= best:
+        slots = n_melds - melds
+        left = sum(tiles[index:])
+        make = min(slots, left // 3)
+        extra = 0
+        if partial == 0 and make < slots and left - 3 * make >= 2:
+            extra = 1
+        floor = 2 * slots - partial - (1 if head else 0) - 2 * make - extra
+        if floor >= best:
             return
         if tiles[index] >= 3:
             tiles[index] -= 3
