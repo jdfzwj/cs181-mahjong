@@ -93,7 +93,10 @@ def _rows(decision) -> tuple[np.ndarray, int] | None:
 
 
 def pack_log(log_id: str) -> tuple[list[tuple[np.ndarray, int]], int]:
-    decisions, errors = read_match(_log(log_id), labels=False)
+    try:
+        decisions, errors = read_match(_log(log_id), labels=False)
+    except (OSError, TimeoutError):
+        return [], 1
     packed = []
     for decision in decisions:
         row = _rows(decision)

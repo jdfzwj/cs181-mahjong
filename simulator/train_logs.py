@@ -32,9 +32,16 @@ PORTIONS = (0.25, 0.5, 0.75, 1.0)
 
 
 def _fetch(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "cs181-mahjong"})
-    with urllib.request.urlopen(request, timeout=40) as response:
-        return response.read()
+    last = None
+    for attempt in range(4):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": "cs181-mahjong"})
+            with urllib.request.urlopen(request, timeout=40) as response:
+                return response.read()
+        except (TimeoutError, OSError) as exc:
+            last = exc
+            time.sleep(3 + attempt * 4)
+    raise last
 
 
 def _ids() -> list[str]:
