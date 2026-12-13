@@ -1,6 +1,6 @@
 # CS181 · 四人立直麻将决策
 
-研究目标和评价指标见 [AGENTS.md](AGENTS.md)。项目使用 Python 3.12 及以上版本，依赖由 `uv.lock` 固定。建议在 WSL 仓库根目录执行以下命令。
+项目运行完整半庄，当前研究重点是单局中有人立直后的攻防选择及其对最终顺位的影响。研究范围和评价指标见 [AGENTS.md](AGENTS.md)。项目使用 Python 3.12 及以上版本，依赖由 `uv.lock` 固定。建议在 WSL 仓库根目录执行以下命令。
 
 ```bash
 uv sync --locked
@@ -19,11 +19,11 @@ git lfs pull --include="teacher/Mortal-S42/**"
 uv run --locked python teacher/Mortal-S42/build_runtime.py
 ```
 
-可以直接指定策略类，或给无参 PyTorch 策略类加载 `state_dict` 权重。以下两个例子分别使用 Greedy 和仓库自带的学生模型。
+Mortal 仅作为对战对手。可以直接使用 Greedy，或在运行过 `training.imitate` 后加载真人牌谱训练的模型。
 
 ```bash
 uv run --locked python -m evaluation.mortal_duel --policy decision:Greedy --games 4 --start 18100 --device cuda
-uv run --locked python -m evaluation.mortal_duel --policy decision.models.student:JudgmentNet --checkpoint data/baselines/student_init.pt --games 1 --device cuda
+uv run --locked python -m evaluation.mortal_duel --policy decision.models.imitate:Imitate --checkpoint data/checkpoints/imitate.pt --games 1 --device cuda
 ```
 
 - `--policy 模块:名称` 也可以指向自定义工厂函数。每场调用一次，传了 `--checkpoint` 时工厂接收关键字参数 `checkpoint`（`Path`），返回实现 `react(position)` 的策略。对战入口会转发可选的 `on_hand_end(seat, score)`。
@@ -47,11 +47,11 @@ print(result["hero_rank"], result["hero_score"])
 | --- | --- |
 | [simulator/](simulator/) | 对接 RiichiEnv，构造单家观测和合法动作，推进牌局并结算 |
 | [decision/](decision/) | 自主设计的策略、对手信念、向听与进张分析、有限前瞻和特征编码 |
-| [decision/models/](decision/models/) | 两层学生模型、直接模仿模型和 Top3 排序模型 |
+| [decision/models/](decision/models/) | 真人牌谱模仿模型和 Top3 排序模型 |
 | [replay/](replay/) | 读取凤凰卓数据，回放 MJAI 与天凤 XML，生成离线监督标签 |
-| [training/](training/) | 牌谱训练、Mortal 蒸馏、线性 Q 实验和产物路径 |
+| [training/](training/) | 牌谱训练、线性 Q 实验和产物路径 |
 | [evaluation/](evaluation/) 与 [ui/](ui/) | 与 Mortal 的半庄对战、何切题对比与本地交互牌桌 |
-| [teacher/](teacher/) | Mortal 的 MJAI 适配器及原始发布包 |
+| [teacher/](teacher/) | 对战用的 Mortal MJAI 适配器及原始发布包 |
 
 模拟器通过 `Policy.react(position)` 调用四家策略。策略看到的 `Position` 只包含本家手牌、公开信息和合法动作。模拟器无需导入具体策略，贪心、搜索和牌桌也无需加载 Torch。
 
@@ -98,27 +98,23 @@ uv run --locked python -m replay.houou --parquet data/raw --limit 3
 
 | 位置 | 内容 | Git 管理 |
 | --- | --- | --- |
-| `data/baselines/student_init.pt` | 两层学生的初始权重，供新检出和回归测试使用 | 保留 |
 | `data/checkpoints/` | 训练权重与历史实验文件，包括 `linear_weights.json` | 忽略 |
 | `data/cache/houou_v1/` | Top3 特征缓存和批量训练分片 | 忽略 |
 | `data/results/` | 可选的 Mortal 对战报告 | 忽略 |
 | `data/raw/` | 可选的本地 Parquet 分片和原始牌谱 | 忽略 |
 
-历史训练产物只保留在本地。新检出可直接使用基线，其他模型需要自行训练或复制相应权重。旧版 `simulator/_logs/houou_v1/` 的同版缓存可以移至 `data/cache/houou_v1/`，早期 XML 缓存请分开保存。
+新检出可直接使用 Greedy 和 Expectimax。牌谱模型需要自行训练或复制相应权重。旧版 `simulator/_logs/houou_v1/` 的同版缓存可以移至 `data/cache/houou_v1/`，早期 XML 缓存请分开保存。
 
 ## 训练入口
 
-以下三个牌谱实验共用同一测试分区的前 4 场。训练输出写入 `data/checkpoints/`，再次运行会覆盖同名结果。
+以下两个历史牌谱实验覆盖整场弃牌，共用同一测试分区的前 4 场。训练输出写入 `data/checkpoints/`，再次运行会覆盖同名结果。
 
 | 命令 | 训练场数 | 验证场数 | 输出 |
 | --- | ---: | ---: | --- |
-| `uv run --locked python -m training.train_logs` | 24 | — | `student_curve.pt`，从 `student_init.pt` 初始化 |
 | `uv run --locked python -m training.imitate` | 176 | 8 | `imitate.pt` |
 | `uv run --locked python -m training.top3` | 256 | 8 | `top3.pt` |
 
-- `training.train_logs` 优先加载 `data/checkpoints/student_init.pt`，缺少时使用 `data/baselines/student_init.pt`。两份初始权重均不会被该命令覆盖。
 - Top3 使用 448 维候选特征。追加数据或恢复训练需要对应的缓存和权重。历史实验使用的测试集与当前划分不同，成绩不能直接比较。
-- `uv run --locked python -m training.linear_q` 运行线性 Q 对照实验，写入 `linear_q.json`，保留历史的 `linear_weights.json`。
-- `uv run --locked python -m training.distill_mortal` 用 Mortal 生成新的 `data/checkpoints/student_init.pt`。此入口使用 CUDA，需要另行准备 [Mortal S42 的推理环境和真实权重](teacher/Mortal-S42/INFERENCE.zh-CN.md)。上游发布包保留原有的 Git LFS 权重路径，普通对局、牌桌和测试无需启动 Mortal。
+- `uv run --locked python -m training.linear_q` 运行以三家 Greedy 为对手的单局线性 Q 对照实验，写入 `linear_q.json`，保留历史的 `linear_weights.json`。
 
-早期实验的设计和结果见 [两层学生的思路与计划](docs/思路与计划.md) 和 [弃牌排序训练日志](docs/训练日志.md)。
+早期实验的设计和结果见 [弃牌排序训练日志](docs/训练日志.md)。

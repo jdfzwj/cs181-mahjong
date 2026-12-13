@@ -1,4 +1,4 @@
-"""使用 RiichiEnv 的分家 MJAI 事件调用可选的 Mortal 老师。"""
+"""使用 RiichiEnv 的分家 MJAI 事件驱动 Mortal 对手。"""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ class MortalTeacher:
         reply = self.observe(obs) or {"type": "none", "actor": seat}
         declare = reply["type"] == "reach"
         if declare:
-            # 用独立会话查询宣言牌，避免学生自行出牌时污染老师的历史。
+            # 在独立会话中查询宣言牌，主会话只接收引擎确认的事件。
             from inference import Session
 
             preview = Session(self._engine, seat)

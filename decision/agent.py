@@ -97,20 +97,6 @@ class LinearQ(DiscardPolicy):
                 best = action
         return best
 
-    def learn(self, shown: list[float], others: list[list[float]]) -> None:
-        margin = 1.0
-        for row in others:
-            gap = _dot(self.weights, shown) - _dot(self.weights, row)
-            if gap >= margin:
-                continue
-            step = self.alpha * (margin - gap)
-            for index, value in enumerate(shown):
-                if value:
-                    self.weights[index] = self.weights.get(index, 0.0) + step * value
-            for index, value in enumerate(row):
-                if value:
-                    self.weights[index] = self.weights.get(index, 0.0) - step * value
-
     def update(self, features: list[float], group: list[list[float]], reward: float, nxt: list[list[float]] | None) -> None:
         current = _dot(self.weights, features)
         nxt_q = 0.0 if not nxt else max(_dot(self.weights, row) for row in nxt)

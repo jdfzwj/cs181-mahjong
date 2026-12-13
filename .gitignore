@@ -17,7 +17,6 @@ __pycache__/
 *.safetensors
 *.parquet
 *.log
-!/data/baselines/student_init.pt
 
 # Mortal 发布包
 !/teacher/Mortal-S42/weights/s42-inference.pth

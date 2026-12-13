@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
-from riichienv import Action, ActionType, GameRule, Observation, RiichiEnv
+from riichienv import Action, ActionType, GameRule, RiichiEnv
 
 from .position import Choice, Discard, Position
 
@@ -45,7 +45,6 @@ class Match:
         self.observations = self.env.reset(
             seed=seed, wall=wall, oya=kyoku % 4, round_wind=kyoku // 4, honba=honba, kyotaku=sticks, scores=scores,
         )
-        self.declaration: Observation | None = None
         self.hands: list[HandResult] = []
         self._prepare()
 
@@ -108,12 +107,10 @@ class Match:
         except KeyError as exc:
             raise ValueError("动作不在当前合法集合中") from exc
         previous = self.kyoku, self.env.honba
-        self.declaration = None
         self.observations = self.env.step(actions)
         for seat, choice in choices.items():
             if isinstance(choice, Discard) and choice.riichi:
-                self.declaration = self.observations[seat]
-                discard = next(a for a in self.declaration.legal_actions()
+                discard = next(a for a in self.observations[seat].legal_actions()
                                if a.action_type == ActionType.DISCARD and a.tile == choice.uid)
                 self.observations = self.env.step({seat: discard})
         result = None
