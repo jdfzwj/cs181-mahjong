@@ -12,23 +12,24 @@ os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 
 import gc
-import gzip
+import hashlib
+import json
 import random
-import re
 import sys
 import time
-import urllib.request
 from concurrent.futures import ProcessPoolExecutor
+from itertools import batched, islice
+from multiprocessing import get_context
 from pathlib import Path
 
 import torch
 from torch import nn
 
 from .top3_data import FEAT, GENBUTSU, SHANTEN, TSUMO, UKEIRE, candidate_rows, pack_log
-from .train_logs import EVAL_MATCHES, _ids
+from .houou import GameLog, TRAIN_MATCHES, VAL_MATCHES, iter_games, select_games
 
 OUT = Path(__file__).with_name("top3.pt")
-CACHE = Path(__file__).with_name("_logs") / "top3_cache.pt"
+CACHE = Path(__file__).with_name("_logs") / "houou_v1" / "top3_cache.pt"
 EXTRA = 240
 WORKERS = 4
 
@@ -66,63 +67,25 @@ class Ranker(nn.Module):
         return residual + self.prior(raw).squeeze(-1)
 
 
-def _fetch(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "cs181-mahjong"})
-    with urllib.request.urlopen(request, timeout=40) as response:
-        return response.read()
-
-
-def _collect(exclude: set[str], limit: int) -> list[str]:
-    index = Path(__file__).with_name("_logs") / "list.cgi"
-    if not index.exists():
-        index.parent.mkdir(exist_ok=True)
-        index.write_bytes(_fetch("https://tenhou.net/sc/raw/list.cgi"))
-    blocked = {"2026120200", "2026120212", "2026120220"}
-    hours = []
-    for name in re.findall(r"scc(\d{10})\.html\.gz", index.read_text(encoding="utf-8")):
-        if name not in blocked and name not in hours:
-            hours.append(name)
-    fresh = [hour for hour in hours if hour >= "2026120413"]
-    older = [hour for hour in hours if hour < "2026120413"]
-    found = []
-    seen = set(exclude)
-    for hour in fresh + older:
-        url = f"https://tenhou.net/sc/raw/dat/scc{hour}.html.gz"
-        try:
-            text = gzip.decompress(_fetch(url)).decode("utf-8", "replace")
-        except Exception as exc:
-            print(f"索引失败 {hour} {exc}", flush=True)
-            continue
-        for line in text.split("<br>"):
-            if "四鳳南喰赤" not in line:
-                continue
-            match = re.search(r"log=([0-9a-z-]+)", line)
-            if match is None or match.group(1) in seen:
-                continue
-            seen.add(match.group(1))
-            found.append(match.group(1))
-            if len(found) >= limit:
-                return found
-    return found
-
-
 def more() -> None:
     started = time.perf_counter()
     saved = torch.load(CACHE, map_location="cpu", weights_only=False)
     if saved.get("feat") != FEAT:
         raise RuntimeError("缓存的特征和现在的对不上")
-    exclude = set(saved["fit_ids"]) | set(saved["val_ids"]) | set(saved["test_ids"])
-    new_ids = _collect(exclude, 200)
+    exclude = set(saved["deals"])
+    games, _, _ = select_games(200, val=0, test=0, exclude=exclude)
+    new_ids = [game.game_id for game in games]
     print(f"再加牌谱 {len(new_ids)}", flush=True)
     if len(new_ids) < 20:
         raise RuntimeError("新牌谱太少")
-    extra, errors = _gather(new_ids)
+    extra, errors = _gather(games)
     print(f"新样本 {len(extra)} 失败局 {errors}", flush=True)
     fit = saved["fit"] + extra
     val = saved["val"]
     test = saved["test"]
     saved["fit"] = fit
     saved["fit_ids"] = list(saved["fit_ids"]) + new_ids
+    saved["deals"].extend(g.deal for g in games)
     broke = _patterns(fit)[1]
     print(f"退听多放一份 {len(broke)}", flush=True)
     train_rows = fit + broke
@@ -159,19 +122,17 @@ def more() -> None:
     print(f"权重 {OUT}", flush=True)
 
 
-def _extra(exclude: set[str]) -> list[str]:
-    return _collect(exclude, EXTRA)
-
-
-def _gather(ids: list[str]) -> tuple[list, int]:
+def _gather(games: list[GameLog]) -> tuple[list, int]:
     packed = []
     errors = 0
-    with ProcessPoolExecutor(max_workers=WORKERS) as pool:
-        for index, (rows, failed) in enumerate(pool.map(pack_log, ids), start=1):
+    with ProcessPoolExecutor(max_workers=WORKERS, mp_context=get_context("spawn")) as pool:
+        for index, (rows, failed) in enumerate(pool.map(pack_log, games), start=1):
             packed.extend((torch.from_numpy(feats), label) for feats, label in rows)
             errors += failed
-            if index % 10 == 0 or index == len(ids):
-                print(f"读入 {index}/{len(ids)} 样本 {len(packed)} 失败局 {errors}", flush=True)
+            if index % 10 == 0 or index == len(games):
+                print(f"读入 {index}/{len(games)} 样本 {len(packed)} 失败局 {errors}", flush=True)
+    if not packed:
+        raise ValueError("没有可用的弃牌候选")
     return packed, errors
 
 
@@ -279,33 +240,35 @@ def _epoch(model, opt, samples, device) -> float:
     return total / len(samples)
 
 
-def _load(fit_ids, val_ids, test_ids):
+def _load(fit_games, val_games, test_games):
+    metadata = {
+        "feat": FEAT,
+        "fit_ids": [g.game_id for g in fit_games],
+        "val_ids": [g.game_id for g in val_games],
+        "test_ids": [g.game_id for g in test_games],
+        "deals": [g.deal for g in fit_games + val_games + test_games],
+    }
     if CACHE.exists():
         saved = torch.load(CACHE, map_location="cpu", weights_only=False)
-        if saved.get("feat") == FEAT and saved.get("fit_ids") == fit_ids and saved.get("test_ids") == test_ids:
+        if all(saved.get(key) == value for key, value in metadata.items()):
             print(f"用缓存 {CACHE}", flush=True)
             return saved["fit"], saved["val"], saved["test"]
-    print(f"训练牌谱 {len(fit_ids)} 验证 {len(val_ids)} 测试 {len(test_ids)}", flush=True)
-    fit, fit_err = _gather(fit_ids)
-    val, val_err = _gather(val_ids)
-    test, test_err = _gather(test_ids)
+        del saved
+    print(f"训练牌谱 {len(fit_games)} 验证 {len(val_games)} 测试 {len(test_games)}", flush=True)
+    fit, fit_err = _gather(fit_games)
+    val, val_err = _gather(val_games)
+    test, test_err = _gather(test_games)
     print(f"样本 训练 {len(fit)} 验证 {len(val)} 测试 {len(test)} 失败局 {fit_err + val_err + test_err}", flush=True)
-    CACHE.parent.mkdir(exist_ok=True)
-    torch.save({"feat": FEAT, "fit_ids": fit_ids, "val_ids": val_ids, "test_ids": test_ids, "fit": fit, "val": val, "test": test}, CACHE)
+    CACHE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = CACHE.with_suffix(".tmp")
+    torch.save({**metadata, "fit": fit, "val": val, "test": test}, temporary)
+    temporary.replace(CACHE)
     return fit, val, test
 
 
 def main() -> None:
     started = time.perf_counter()
-    base = _ids()
-    test_ids = base[-EVAL_MATCHES:]
-    train_ids = base[:-EVAL_MATCHES]
-    more = _extra(set(base))
-    print(f"原训练 {len(train_ids)} 新牌谱 {len(more)} 测试 {len(test_ids)}", flush=True)
-    train_ids = train_ids + more
-    val_ids = train_ids[-8:]
-    fit_ids = train_ids[:-8]
-    fit, val, test = _load(fit_ids, val_ids, test_ids)
+    fit, val, test = _load(*select_games(TRAIN_MATCHES + EXTRA - VAL_MATCHES))
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Ranker().to(device)
     opt = torch.optim.AdamW((param for param in model.parameters() if param.requires_grad), lr=3e-4, weight_decay=1e-5)
@@ -474,50 +437,38 @@ def resume() -> None:
     print(f"权重 {OUT}", flush=True)
 
 
-def _bulk_dir() -> Path:
-    return Path(__file__).with_name("_logs") / "bulk"
+def _bulk_dir(exclude: set[str]) -> Path:
+    fingerprint = hashlib.sha256("\n".join(sorted(exclude)).encode()).hexdigest()[:16]
+    return CACHE.parent / f"bulk_{fingerprint}"
 
 
-def _new_ids(exclude: set[str]) -> list[str]:
-    folder = _bulk_dir()
+def _ensure_shards(exclude: set[str], limit: int = 100000) -> list[Path]:
+    """每次只向工作进程提交一个分块，按实际内容恢复已完成的工作。"""
+    folder = _bulk_dir(exclude)
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / "ids.txt"
-    if path.exists():
-        found = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-        if found:
-            print(f"沿用已列出的新牌谱 {len(found)}", flush=True)
-            return found
-    found = _collect(exclude, 100000)
-    path.write_text("\n".join(found), encoding="utf-8")
-    return found
-
-
-def _ensure_shards(ids: list[str]) -> list[Path]:
-    folder = _bulk_dir()
-    games = 80
-    paths = sorted(folder.glob("shard_*.pt"))
-    done = len(paths) * games
-    remain = ids[min(done, len(ids)):]
-    print(f"分块 {len(paths)} 还要读 {len(remain)}", flush=True)
-    if not remain:
-        return paths
-    packed = []
-    errors = 0
-    shard_index = len(paths)
-    with ProcessPoolExecutor(max_workers=2) as pool:
-        for index, (rows, failed) in enumerate(pool.map(pack_log, remain), start=1):
-            packed.extend((torch.from_numpy(feats), label) for feats, label in rows)
-            errors += failed
-            finished = index == len(remain) or index % games == 0
-            if index % 10 == 0 or finished:
-                print(f"读入 {index}/{len(remain)} 暂存 {len(packed)} 失败局 {errors}", flush=True)
-            if finished and packed:
-                path = folder / f"shard_{shard_index:04d}.pt"
-                torch.save(packed, path)
-                paths.append(path)
+    games = (g for g in iter_games() if g.split == "train" and g.deal not in exclude)
+    paths = []
+    with ProcessPoolExecutor(max_workers=2, mp_context=get_context("spawn")) as pool:
+        for group in batched(islice(games, limit), 80):
+            key = hashlib.sha256("\n".join(g.game_id for g in group).encode()).hexdigest()[:24]
+            path = folder / f"shard_{key}.pt"
+            if not path.exists():
                 packed = []
-                shard_index += 1
-                gc.collect()
+                errors = 0
+                for rows, failed in pool.map(pack_log, group):
+                    packed.extend((torch.from_numpy(feats), label) for feats, label in rows)
+                    errors += failed
+                if not packed:
+                    raise ValueError(f"{key} 没有可用样本")
+                print(f"分块 {len(paths)} 样本 {len(packed)} 失败局 {errors}", flush=True)
+                tmp = path.with_suffix(".tmp")
+                torch.save(packed, tmp)
+                tmp.replace(path)
+                del packed
+            paths.append(path)
+    if not paths:
+        raise ValueError("没有可追加的训练半庄")
+    (folder / "manifest.json").write_text(json.dumps([p.name for p in paths]), encoding="utf-8")
     return paths
 
 
@@ -563,13 +514,11 @@ def bulk() -> None:
     saved = torch.load(CACHE, map_location="cpu", weights_only=False)
     if saved.get("feat") != FEAT:
         raise RuntimeError("缓存的特征和现在的对不上")
-    exclude = set(saved["fit_ids"]) | set(saved["val_ids"]) | set(saved["test_ids"])
+    exclude = set(saved["deals"])
     print(f"已有样本 {len(saved['fit'])}", flush=True)
-    new_ids = _new_ids(exclude)
-    print(f"再加牌谱 {len(new_ids)}", flush=True)
     del saved
     gc.collect()
-    shards = _ensure_shards(new_ids)
+    shards = _ensure_shards(exclude)
     saved = torch.load(CACHE, map_location="cpu", weights_only=False)
     fit = saved["fit"]
     val = saved["val"]
@@ -640,11 +589,10 @@ def again() -> None:
     fit = saved["fit"]
     val = saved["val"]
     test = saved["test"]
+    folder = _bulk_dir(set(saved["deals"]))
     del saved
     gc.collect()
-    shards = sorted(_bulk_dir().glob("shard_*.pt"))
-    if len(shards) < 10:
-        raise RuntimeError("分块不够")
+    shards = [folder / name for name in json.loads((folder / "manifest.json").read_text(encoding="utf-8"))]
     print(f"样本 {len(fit)} 分块 {len(shards)}", flush=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Ranker().to(device)

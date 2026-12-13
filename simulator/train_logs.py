@@ -7,64 +7,19 @@
 
 from __future__ import annotations
 
-import gzip
-import re
 import time
-import urllib.request
 from pathlib import Path
 
 import torch
 
+from .houou import EVAL_MATCHES, TRAIN_MATCHES, select_games
 from .net import JudgmentNet
-from .tenhou import RED, read_match
+from .tenhou import read_mjai
+from .tiles import RED
 
-TRAIN_MATCHES = 24
-EVAL_MATCHES = 4
-INDEXES = (
-    "https://tenhou.net/sc/raw/dat/scc2026120200.html.gz",
-    "https://tenhou.net/sc/raw/dat/scc2026120212.html.gz",
-    "https://tenhou.net/sc/raw/dat/scc2026120220.html.gz",
-)
 INIT = Path(__file__).with_name("student_init.pt")
 CURVE = Path(__file__).with_name("student_curve.pt")
-CACHE = Path(__file__).with_name("_logs")
 PORTIONS = (0.25, 0.5, 0.75, 1.0)
-
-
-def _fetch(url: str) -> bytes:
-    last = None
-    for attempt in range(4):
-        try:
-            request = urllib.request.Request(url, headers={"User-Agent": "cs181-mahjong"})
-            with urllib.request.urlopen(request, timeout=40) as response:
-                return response.read()
-        except (TimeoutError, OSError) as exc:
-            last = exc
-            time.sleep(3 + attempt * 4)
-    raise last
-
-
-def _ids() -> list[str]:
-    found = []
-    for url in INDEXES:
-        text = gzip.decompress(_fetch(url)).decode("utf-8", "replace")
-        for line in text.split("<br>"):
-            if "四鳳南喰赤" not in line:
-                continue
-            match = re.search(r"log=([0-9a-z-]+)", line)
-            if match:
-                found.append(match.group(1))
-        if len(found) >= TRAIN_MATCHES + EVAL_MATCHES:
-            break
-    return found[: TRAIN_MATCHES + EVAL_MATCHES]
-
-
-def _log(log_id: str) -> str:
-    CACHE.mkdir(exist_ok=True)
-    path = CACHE / f"{log_id}.xml"
-    if not path.exists() or path.stat().st_size == 0:
-        path.write_bytes(_fetch(f"https://tenhou.net/0/log/?{log_id}"))
-    return path.read_text(encoding="utf-8")
 
 
 def _same(view, picked, shown) -> bool:
@@ -122,19 +77,18 @@ def _line(seen: int, total: int, scored: tuple[int, int, int, int]) -> None:
 
 def main() -> None:
     started = time.perf_counter()
-    ids = _ids()
-    if len(ids) <= EVAL_MATCHES:
-        raise RuntimeError(f"牌谱只有 {len(ids)} 副")
-    print(f"牌谱 {len(ids)} 副", flush=True)
+    fit, _, test = select_games(TRAIN_MATCHES, val=0, test=EVAL_MATCHES)
     matches = []
     bad = 0
-    for index, log_id in enumerate(ids, start=1):
-        decisions, errors = read_match(_log(log_id))
+    for record in fit + test:
+        decisions, errors = read_mjai(record.events)
+        if not decisions:
+            raise ValueError(f"牌谱 {record.game_id} 没有可用决策")
         bad += errors
         matches.append(decisions)
-        print(f"读入 {index}/{len(ids)} 弃牌 {len(decisions)} 读失败的局 {errors}", flush=True)
-    held = [item for match in matches[-EVAL_MATCHES:] for item in match]
-    train = matches[:-EVAL_MATCHES]
+        print(f"{record.split} {record.game_id} 弃牌 {len(decisions)} 失败局 {errors}", flush=True)
+    held = [item for match in matches[len(fit):] for item in match]
+    train = matches[:len(fit)]
     net = JudgmentNet(learning=True, seed=0)
     net.load(INIT)
     threat_scale = _scale(net, train[0])

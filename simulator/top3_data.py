@@ -1,6 +1,6 @@
 """给每一张候选牌补上接受枚数、现物和摸切。
 
-测试的 4 副和之前留出的是同一批。
+训练和对局推理共用 448 维候选特征。
 """
 
 from __future__ import annotations
@@ -14,8 +14,9 @@ os.environ["MKL_NUM_THREADS"] = "1"
 import numpy as np
 
 from .shanten import improving_tiles, shanten
-from .tenhou import RED, read_match
-from .train_logs import _log
+from .houou import GameLog
+from .tenhou import read_mjai
+from .tiles import RED
 
 BASE = 3 * 71 + 154 + 34 + 34 + 3
 EXTRA = 10
@@ -87,11 +88,8 @@ def candidate_rows(view, table, seen, drawn) -> np.ndarray:
     return np.asarray(rows, dtype=np.float32)
 
 
-def pack_log(log_id: str) -> tuple[list[tuple[np.ndarray, int]], int]:
-    try:
-        decisions, errors = read_match(_log(log_id), labels=False)
-    except (OSError, TimeoutError):
-        return [], 1
+def pack_log(game: GameLog) -> tuple[list[tuple[np.ndarray, int]], int]:
+    decisions, errors = read_mjai(game.events, labels=False)
     packed = []
     for decision in decisions:
         row = _rows(decision)

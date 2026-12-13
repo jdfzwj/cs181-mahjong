@@ -27,9 +27,40 @@ print(len(match.hands), match.scores, match.env.ranks())
 - 自定义策略可以实现 `react(position)`，从 `position.actions` 中返回一个动作。只研究弃牌时实现 `choose(view)` 即可，其余响应由共用策略处理。策略只接收本家手牌与公开信息，不能读取环境或全知牌谱。
 - 手动推进时，先读取 `match.positions`，再将所有当前行动者的选择一次交给 `match.step({座位: 动作, ...})`。立直候选用 `Discard(uid, riichi=True)` 表示，适配层负责把宣言和指定弃牌分两步提交给引擎。
 
-## 牌谱和模型
+## 凤凰卓牌谱
 
-天凤 XML 经 `simulator/tenhou.py` 转为 MJAI，按天凤规则回放。对手暗手仅用于生成离线监督标签。Top3 在回放和实战共用 448 维候选特征，旧权重可加载。新实验如有旧版特征缓存，应单独重新生成，以免混用不同的向听和合法动作计算结果。
+训练入口默认直接读取 [hhim8826/tenhou-houou-mjai](https://huggingface.co/datasets/hhim8826/tenhou-houou-mjai/tree/f9a5a0dca2ce4a09d73749582694803c96b04b04)。数据版本固定在 `simulator/houou.py`。使用 Hugging Face Hub 和 PyArrow 按分片、分批读取，提前结束时关闭文件，无需预先下载整个数据集。
+
+先在 WSL 仓库根目录检查真实牌谱。以下命令只回放和统计，不训练、不写入权重。
+
+```bash
+uv run --locked python -m simulator.houou --limit 3 --labels
+```
+
+有本地分片时，`--parquet` 可指定单个文件或包含 `*.parquet` 的目录。训练入口也可以通过环境变量 `HOUOU_PARQUET` 使用同一份离线数据。
+
+```bash
+uv run --locked python -m simulator.houou --parquet /path/to/data --limit 3
+```
+
+- 只读取四人有赤半庄，筛选条件为 `kyoku_first == 0` 和 `aka_flag == true`。一行对应完整一场，`events` 是每行一个 JSON 事件的 MJAI 文本。数据集的 `game_id` 是内容摘要，不能用于下载天凤 XML。
+- 数据卡记录了不同转换器对杠宝牌时序的处理差异。同场对局的 `game_id` 可能不同，因此按首局四家手牌、指示牌与分数计算指纹，按分片顺序保留第一次出现的记录。用指纹固定分配到训练、验证、测试三个分区，比例约为 8∶1∶1。各实验再从对应分区按顺序取所需场数。小样本可能集中于同一来源，不能代表所有年份。
+- `simulator.tenhou.read_mjai(events, labels=True)` 使用天凤规则逐局回放。在弃牌前提取本家观测和合法候选，遇立直则截取宣言前的观测。对手暗手只用于离线监督标签。回放中无法匹配合法弃牌的局会整局丢弃并计入失败数。原有 XML 文件仍可通过 `read_match(xml_text)` 回放。
+- 牌谱训练监督弃牌和立直选择。对局中的吃碰杠、和牌与跳过仍由共用策略处理。实战默认使用雀魂规则，天凤牌谱上的动作一致率不能替代完整半庄的顺位评估。
+
+### 训练入口
+
+以下入口会写入模型文件。正式训练前注意备份需要保留的权重。三者共用同一测试分区的前 4 场。
+
+| 命令 | 训练场数 | 验证场数 | 输出 |
+| --- | ---: | ---: | --- |
+| `uv run --locked python -m simulator.train_logs` | 24 | — | `student_curve.pt`，从 `student_init.pt` 初始化 |
+| `uv run --locked python -m simulator.imitate` | 176 | 8 | `imitate.pt` |
+| `uv run --locked python -m simulator.top3_train` | 256 | 8 | `top3.pt` |
+
+Top3 保持 448 维候选特征。新缓存位于 `simulator/_logs/houou_v1/`，与旧 XML 实验隔离。追加数据和恢复训练前先生成新缓存。原有权重可加载，历史测试集和新测试集的结果不能直接比较。
+
+## 其他模块
 
 `simulator/reading.py` 保留分牌型的向听和拆解分析，`simulator/hand.py` 用于区分多种听牌形。实际和牌与点数判定由 RiichiEnv 负责。
 

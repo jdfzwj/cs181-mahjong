@@ -1,43 +1,25 @@
 """用牌谱直接学弃牌。
 
-测试的 4 副和之前那次留出的是同一批，不参与训练。
+测试集按完整半庄划分，与两层网络和 Top3 共用。
 网络直接看牌桌和打出之后的手，不再经过 8 个数的瓶颈。
 """
 
 from __future__ import annotations
 
-import gzip
 import random
-import re
 import time
-import urllib.request
 from pathlib import Path
 
 import torch
 from torch import nn
 
 from .shanten import shanten
-from .tenhou import read_match
-from .train_logs import EVAL_MATCHES, _ids, _log
+from .tenhou import read_mjai
+from .houou import TRAIN_MATCHES, VAL_MATCHES, select_games
 
 FEAT = 3 * 71 + 154 + 34 + 34 + 3
 OUT = Path(__file__).with_name("imitate.pt")
 EXTRA = 160
-HOURS = (
-    "2026120108",
-    "2026120112",
-    "2026120118",
-    "2026120121",
-    "2026120308",
-    "2026120312",
-    "2026120318",
-    "2026120321",
-    "2026113012",
-    "2026113018",
-    "2026113021",
-    "2026112818",
-    "2026112821",
-)
 
 
 class Imitate(nn.Module):
@@ -53,35 +35,6 @@ class Imitate(nn.Module):
 
     def forward(self, feats: torch.Tensor) -> torch.Tensor:
         return self.net(feats).squeeze(-1)
-
-
-def _fetch(url: str) -> bytes:
-    request = urllib.request.Request(url, headers={"User-Agent": "cs181-mahjong"})
-    with urllib.request.urlopen(request, timeout=40) as response:
-        return response.read()
-
-
-def _extra(exclude: set[str]) -> list[str]:
-    found = []
-    seen = set(exclude)
-    for hour in HOURS:
-        url = f"https://tenhou.net/sc/raw/dat/scc{hour}.html.gz"
-        try:
-            text = gzip.decompress(_fetch(url)).decode("utf-8", "replace")
-        except Exception as exc:
-            print(f"索引失败 {hour} {exc}", flush=True)
-            continue
-        for line in text.split("<br>"):
-            if "四鳳南喰赤" not in line:
-                continue
-            match = re.search(r"log=([0-9a-z-]+)", line)
-            if match is None or match.group(1) in seen:
-                continue
-            seen.add(match.group(1))
-            found.append(match.group(1))
-            if len(found) >= EXTRA:
-                return found
-    return found
 
 
 def _rows(decision) -> tuple[torch.Tensor, int] | None:
@@ -154,27 +107,22 @@ def _epoch(model, opt, samples, device) -> float:
 
 def main() -> None:
     started = time.perf_counter()
-    base = _ids()
-    test_ids = base[-EVAL_MATCHES:]
-    train_ids = base[:-EVAL_MATCHES]
-    more = _extra(set(base))
-    print(f"原训练 {len(train_ids)} 新牌谱 {len(more)} 测试 {len(test_ids)}", flush=True)
-    train_ids = train_ids + more
-    val_ids = train_ids[-8:]
-    fit_ids = train_ids[:-8]
+    fit_games, val_games, test_games = select_games(TRAIN_MATCHES + EXTRA - VAL_MATCHES)
 
-    def load(ids, title):
-        groups = []
-        for index, log_id in enumerate(ids, start=1):
-            decisions, errors = read_match(_log(log_id), labels=False)
-            groups.append(_pack(decisions))
-            if index % 10 == 0 or index == len(ids):
-                print(f"{title} {index}/{len(ids)} 失败局 {errors}", flush=True)
-        return [sample for group in groups for sample in group]
+    def load(games, title):
+        samples = []
+        for index, game in enumerate(games, start=1):
+            decisions, errors = read_mjai(game.events, labels=False)
+            samples.extend(_pack(decisions))
+            if errors or index % 10 == 0 or index == len(games):
+                print(f"{title} {index}/{len(games)} 失败局 {errors}", flush=True)
+        if not samples:
+            raise ValueError(f"{title}没有可用样本")
+        return samples
 
-    fit = load(fit_ids, "训练")
-    val = load(val_ids, "验证")
-    test = load(test_ids, "测试")
+    fit = load(fit_games, "训练")
+    val = load(val_games, "验证")
+    test = load(test_games, "测试")
     print(f"样本 训练 {len(fit)} 验证 {len(val)} 测试 {len(test)}", flush=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Imitate().to(device)

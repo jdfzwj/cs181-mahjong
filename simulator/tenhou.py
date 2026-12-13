@@ -1,7 +1,8 @@
-"""天凤 XML 转 MJAI，由 RiichiEnv 回放。全知手牌仅用于离线监督标签。"""
+"""天凤 MJAI 与旧 XML 共用 RiichiEnv 回放。全知手牌仅用于离线监督标签。"""
 
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
@@ -126,36 +127,30 @@ def _consume(hand: list[ET.Element], decisions: list[Decision], labels: bool) ->
 
 
 def _hand(elems: list[ET.Element], labels: bool) -> list[Decision]:
+    return _replay(_xml_events(elems), labels)
+
+
+def _xml_events(elems: list[ET.Element]):
+    """历史 mjlog 文件只负责转码，决策提取逻辑与原生 MJAI 共用。"""
     attrs = elems[0].attrib
     seed = [int(part) for part in attrs["seed"].split(",")]
-    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
-    env.apply_event({"type": "start_game"})
-    env.apply_event({
+    yield {
         "type": "start_kyoku", "bakaze": "ESWN"[seed[0] // 4], "kyoku": seed[0] % 4 + 1,
         "honba": seed[1], "kyotaku": seed[2], "oya": int(attrs["oya"]),
         "scores": [int(part) * 100 for part in attrs["ten"].split(",")],
         "dora_marker": tid_to_mjai(seed[5]),
         "tehais": [[tid_to_mjai(int(t)) for t in attrs[f"hai{i}"].split(",")] for i in range(4)],
-    })
-    out = []
-    pending = None
+    }
     last_draw = last_discard = None
-    double = set()
     for elem in elems[1:]:
         tag = elem.tag
         if tag in ("AGARI", "RYUUKYOKU"):
             break
         if tag == "DORA":
-            env.apply_event({"type": "dora", "dora_marker": tid_to_mjai(int(elem.attrib["hai"]))})
+            yield {"type": "dora", "dora_marker": tid_to_mjai(int(elem.attrib["hai"]))}
         elif tag == "REACH":
-            actor = int(elem.attrib["who"])
-            if elem.attrib["step"] == "1":
-                # 宣言和弃牌共同构成监督目标。先取宣言前的候选，再回放两步。
-                pending = actor
-                if not env.discards[actor] and not any(env.melds):
-                    double.add(actor)
-            else:
-                env.apply_event({"type": "reach_accepted", "actor": actor})
+            kind = "reach" if elem.attrib["step"] == "1" else "reach_accepted"
+            yield {"type": kind, "actor": int(elem.attrib["who"])}
         elif tag == "N":
             actor = int(elem.attrib["who"])
             kind, tiles, source, called = decode_meld(int(elem.attrib["m"]))
@@ -169,32 +164,92 @@ def _hand(elems: list[ET.Element], labels: bool) -> list[Decision]:
             if called is not None:
                 event["pai"] = tid_to_mjai(called)
             event["consumed"] = [tid_to_mjai(t) for t in tiles if t != called]
-            env.apply_event(event)
+            yield event
             last_draw = None
         elif tag[:1] in DRAW and tag[1:].isdigit():
             last_draw = int(tag[1:])
-            env.apply_event({"type": "tsumo", "actor": DRAW.index(tag[0]), "pai": tid_to_mjai(last_draw)})
+            yield {"type": "tsumo", "actor": DRAW.index(tag[0]), "pai": tid_to_mjai(last_draw)}
         elif tag[:1] in DISCARD and tag[1:].isdigit():
             actor = DISCARD.index(tag[0])
             last_discard = int(tag[1:])
-            pai = tid_to_mjai(last_discard)
+            yield {"type": "dahai", "actor": actor, "pai": tid_to_mjai(last_discard),
+                   "tsumogiri": last_draw == last_discard}
+        elif tag not in ("UN", "BYE") and tag[:1] in DRAW + DISCARD:
+            raise ParseError(tag)
+
+
+def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
+    """一场 MJAI JSONL。每局独立回放，坏局的任何前缀都不参与训练。"""
+    decisions = []
+    errors = 0
+    hand = None
+    started = ended = False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        kind = event["type"]
+        if kind == "start_game" and not started:
+            started = True
+        elif not started or ended:
+            raise ParseError("MJAI 对局边界不完整")
+        elif kind == "start_kyoku" and hand is None:
+            hand = [event]
+        elif kind == "end_kyoku" and hand is not None:
+            try:
+                decisions.extend(_replay(hand, labels))
+            except (ParseError, ValueError, KeyError):
+                errors += 1
+            hand = None
+        elif kind == "end_game" and hand is None:
+            ended = True
+        elif hand is not None and kind not in ("start_game", "start_kyoku", "end_game"):
+            hand.append(event)
+        else:
+            raise ParseError(f"意外的 MJAI 事件 {kind}")
+    if not ended:
+        raise ParseError("未读到 end_game")
+    return decisions, errors
+
+
+def _replay(events, labels: bool) -> list[Decision]:
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
+    env.apply_event({"type": "start_game"})
+    out = []
+    pending = None
+    double = set()
+    for event in events:
+        kind = event["type"]
+        if kind in ("hora", "ryukyoku"):
+            break
+        if kind == "reach":
+            # 模型联合预测立直和弃牌，观测必须截在宣言之前。
+            pending = event
+            continue
+        if kind == "dahai":
+            actor, pai = event["actor"], event["pai"]
+            if pending and pending["actor"] != actor:
+                raise ParseError("立直和宣言牌座位不符")
             obs = env.get_observation(actor)
             actions = replay_discards(obs)
             game = Position.from_observation(obs, len(env.wall) - 14, actions)
             view = LogView(public_table(game, actor), actions, obs.hand)
             view.visible = game.visible_counts()
             view.draw = obs.drawn_tile
-            shown = next((a for a in actions if tid_to_mjai(a.uid) == pai and a.riichi == (pending == actor)), None)
-            if pai not in (tid_to_mjai(t) for t in obs.hand):
-                raise ParseError("打出的牌不在手里")
+            shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
+                          and a.riichi == (pending is not None)), None)
+            if shown is None:
+                raise ParseError("牌谱弃牌不在合法候选中")
             target = threat_target(game, env.hands, double) if labels else ((0.0,) * 8,) * 3
             out.append(Decision(view._table, target, view, shown))
-            if pending == actor:
-                env.apply_event({"type": "reach", "actor": actor})
+            if pending:
+                if not env.discards[actor] and not any(env.melds):
+                    double.add(actor)
+                env.apply_event(pending)
                 pending = None
-            env.apply_event({"type": "dahai", "actor": actor, "pai": pai, "tsumogiri": last_draw == last_discard})
-        elif tag not in ("UN", "BYE") and tag[:1] in DRAW + DISCARD:
-            raise ParseError(tag)
+        env.apply_event(event)
+    if pending:
+        raise ParseError("缺少立直宣言牌")
     return out
 
 
