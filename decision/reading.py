@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .tiles import TERMINALS_HONORS
+from simulator.tiles import TERMINALS_HONORS
 
 
 @dataclass(frozen=True, slots=True)

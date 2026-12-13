@@ -5,18 +5,14 @@
 
 from __future__ import annotations
 
-import os
-
-os.environ["OMP_NUM_THREADS"] = "1"
-os.environ["OPENBLAS_NUM_THREADS"] = "1"
-os.environ["MKL_NUM_THREADS"] = "1"
-
 import numpy as np
+import torch
+from torch import nn
 
-from .shanten import improving_tiles, shanten
-from .houou import GameLog
-from .tenhou import read_mjai
-from .tiles import RED
+from simulator.tiles import RED
+
+from ..agent import DiscardPolicy
+from ..shanten import improving_tiles, shanten
 
 BASE = 3 * 71 + 154 + 34 + 34 + 3
 EXTRA = 10
@@ -47,13 +43,6 @@ def _marks(table, kind: int) -> tuple[float, float, float]:
             if 0 <= other <= 8 and river[suit * 9 + other] > 0:
                 suji = 1.0
     return genbutsu, suji, riichi
-
-
-def _rows(decision) -> tuple[np.ndarray, int] | None:
-    actions = decision.view.actions
-    if decision.shown not in actions or len(actions) < 2:
-        return None
-    return candidate_rows(decision.view, decision.table, decision.view.visible, decision.view.draw), actions.index(decision.shown)
 
 
 def candidate_rows(view, table, seen, drawn) -> np.ndarray:
@@ -88,11 +77,34 @@ def candidate_rows(view, table, seen, drawn) -> np.ndarray:
     return np.asarray(rows, dtype=np.float32)
 
 
-def pack_log(game: GameLog) -> tuple[list[tuple[np.ndarray, int]], int]:
-    decisions, errors = read_mjai(game.events, labels=False)
-    packed = []
-    for decision in decisions:
-        row = _rows(decision)
-        if row is not None:
-            packed.append(row)
-    return packed, errors
+class Ranker(nn.Module, DiscardPolicy):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(FEAT, 768),
+            nn.ReLU(),
+            nn.Linear(768, 768),
+            nn.ReLU(),
+            nn.Linear(768, 1),
+        )
+        nn.init.zeros_(self.net[-1].weight)
+        nn.init.zeros_(self.net[-1].bias)
+        self.prior = nn.Linear(4, 1, bias=False)
+        with torch.no_grad():
+            self.prior.weight.copy_(torch.tensor([[-15.0, 0.15, 4.0, 2.0]]))
+        for param in self.prior.parameters():
+            param.requires_grad = False
+
+    @torch.inference_mode()
+    def choose(self, view):
+        rows = candidate_rows(view, view.public(), view.game.visible_counts(), view.game.draw)
+        scores = self(torch.as_tensor(rows, device=self.prior.weight.device))
+        return view.actions[int(scores.argmax())]
+
+    def forward(self, feats: torch.Tensor) -> torch.Tensor:
+        raw = torch.stack(
+            (feats[..., SHANTEN], feats[..., UKEIRE], feats[..., GENBUTSU], feats[..., TSUMO]),
+            dim=-1,
+        )
+        residual = torch.tanh(self.net(feats).squeeze(-1)) * 6.0
+        return residual + self.prior(raw).squeeze(-1)

@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from riichienv import Conditions, GameRule, HandEvaluator, RiichiEnv, calculate_shanten
 from riichienv.convert import tid_to_mjai
 
-from .game import Discard, Position, replay_discards
-from .hand import decompositions, is_chiitoitsu, is_kokushi
-from .net import SHAPES, DiscardView, TableView, public_table
-from .tiles import RED, Tile, counts_of
+from decision.encoding import SHAPES, DiscardView, TableView, public_table
+from decision.hand import decompositions, is_chiitoitsu, is_kokushi
+from simulator.position import Discard, Position, replay_discards
+from simulator.tiles import RED, Tile, counts_of
 
 POINT_UNIT = 1000.0
 DRAW = "TUVW"

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from riichienv import Action, ActionType, GameRule, Observation, RiichiEnv
 
-from .game import Choice, Discard, Position
+from .position import Choice, Discard, Position
 
 MODES = {"single": "default", "tonpuu": "4p-red-east", "hanchan": "4p-red-half"}
 UMA = (15, 5, -5, -15)
@@ -22,6 +24,12 @@ class HandResult:
     honba: int
     scores: list[int]
     events: list[dict]
+
+
+class Policy(Protocol):
+    """策略只接收当前座位的观测，并从其中的合法动作中选择一个。"""
+
+    def react(self, position: Position, /) -> Choice: ...
 
 
 class Match:
@@ -122,8 +130,20 @@ class Match:
         self._prepare()
         return result
 
-    def play(self, agents: list) -> None:
-        from .agent import play_hand
+    def play_hand(self, agents: Sequence[Policy]) -> HandResult:
+        """从当前决策点打到本局结算。同一响应窗口的所有选择一起提交。"""
+        if self.finished or len(agents) != 4:
+            raise ValueError("需要未结束的对局和四家策略")
+        while True:
+            choices = {seat: agents[seat].react(pos) for seat, pos in self.positions.items()}
+            result = self.step(choices)
+            if result is not None:
+                for seat, agent in enumerate(agents):
+                    callback = getattr(agent, "on_hand_end", None)
+                    if callback is not None:
+                        callback(seat, result.scores[seat])
+                return result
 
+    def play(self, agents: Sequence[Policy]) -> None:
         while not self.finished:
-            play_hand(self, agents)
+            self.play_hand(agents)

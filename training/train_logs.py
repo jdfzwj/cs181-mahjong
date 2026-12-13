@@ -8,17 +8,19 @@
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import torch
 
-from .houou import EVAL_MATCHES, TRAIN_MATCHES, select_games
-from .net import JudgmentNet
-from .tenhou import read_mjai
-from .tiles import RED
+from decision.models.student import JudgmentNet
+from replay.houou import EVAL_MATCHES, TRAIN_MATCHES, select_games
+from replay.tenhou import read_mjai
+from simulator.tiles import RED
 
-INIT = Path(__file__).with_name("student_init.pt")
-CURVE = Path(__file__).with_name("student_curve.pt")
+from .paths import BASELINES_DIR, CHECKPOINTS_DIR
+
+INIT = CHECKPOINTS_DIR / "student_init.pt"
+BASELINE = BASELINES_DIR / "student_init.pt"
+CURVE = CHECKPOINTS_DIR / "student_curve.pt"
 PORTIONS = (0.25, 0.5, 0.75, 1.0)
 
 
@@ -90,7 +92,7 @@ def main() -> None:
     held = [item for match in matches[len(fit):] for item in match]
     train = matches[:len(fit)]
     net = JudgmentNet(learning=True, seed=0)
-    net.load(INIT)
+    net.load(INIT if INIT.is_file() else BASELINE)
     threat_scale = _scale(net, train[0])
     print(f"向听点棒缩放 {threat_scale:.4f}", flush=True)
     cuts = []
@@ -107,6 +109,7 @@ def main() -> None:
         if seen in cuts:
             _line(seen, len(train), _score(net, held))
             if seen == len(train):
+                CURVE.parent.mkdir(parents=True, exist_ok=True)
                 net.save(CURVE)
     elapsed = time.perf_counter() - started
     print(f"读失败的局 {bad} 用时 {elapsed:.0f} 秒", flush=True)

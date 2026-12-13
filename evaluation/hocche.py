@@ -5,10 +5,11 @@ from __future__ import annotations
 from riichienv import GameRule, HandEvaluator, RiichiEnv
 from riichienv.convert import mjai_to_tid, tid_to_mjai
 
-from .agent import Expectimax, Greedy, TurnView, _ukeire, _without
-from .game import Discard, Player, Position, River, replay_discards
-from .shanten import shanten
-from .tiles import Tile, counts_of
+from decision import Expectimax, Greedy, TurnView
+from decision.lookahead import ukeire
+from decision.shanten import shanten
+from simulator.position import Discard, Player, Position, River, replay_discards
+from simulator.tiles import Tile, counts_of
 
 
 def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...] = (),
@@ -73,13 +74,13 @@ def _waits_of(counts: list[int]) -> set[int]:
 
 
 def _good_mass(game: Position, action) -> float:
-    hand = _without(game, 0, action)
+    hand = [tile for tile in game.players[0].hand if tile.uid != action.uid]
     counts = counts_of(hand)
     distance = shanten(counts)
     if distance <= 0:
         return 8.0 if _ryanmen(_waits_of(counts)) else 1.0
     kind = next(tile.kind for tile in game.players[0].hand if tile.uid == action.uid)
-    total, mask = _ukeire(game, hand, kind)
+    total, mask = ukeire(game, hand, kind)
     if distance > 1:
         return float(total)
     mass = 0.0

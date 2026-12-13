@@ -14,9 +14,9 @@ from riichienv import ActionType, MjaiReplay
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
-from simulator.agent import Greedy, choose_action
-from simulator.game import Discard, Position, River
-from simulator.match import Match
+from decision import Greedy
+from simulator import Discard, Match, Position
+from simulator.position import River
 from simulator.tiles import Tile
 
 HUMAN = 0
@@ -63,7 +63,7 @@ class Table:
             if HUMAN in match.positions and human is None:
                 return
             choices = {
-                seat: human if seat == HUMAN else choose_action(position, self.ai)
+                seat: human if seat == HUMAN else self.ai.react(position)
                 for seat, position in match.positions.items()
             }
             result = match.step(choices)

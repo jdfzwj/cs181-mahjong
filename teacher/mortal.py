@@ -8,9 +8,9 @@ from pathlib import Path
 from riichienv import Action, ActionType, Observation
 from riichienv.convert import tid_to_mjai
 
-from .game import Choice, Discard
+from simulator import Choice, Discard
 
-ROOT = Path(__file__).resolve().parents[1] / "teacher" / "Mortal-S42"
+ROOT = Path(__file__).resolve().parent / "Mortal-S42"
 
 
 class MortalTeacher:

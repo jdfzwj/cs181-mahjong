@@ -3,20 +3,39 @@
 from __future__ import annotations
 
 import json
+import random
 import time
-from pathlib import Path
 
-from .agent import JudgmentNet, LinearQ, TurnView, play_hand, train
-from .features import DIM, START
-from .game import Discard, Position
-from .match import Match
-from .hocche import CASES, pose
+from decision import LinearQ, TurnView
+from decision.models.student import JudgmentNet
+from decision.features import DIM, START
+from evaluation.hocche import CASES, pose
+from simulator import Discard, Match, Position
+
+from .paths import CHECKPOINTS_DIR
 
 EPISODES = 500
 TRAIN_SEED = 20261001
 EVAL_SEED = 20261128
 EVAL_HANDS = 24
-OUT = Path(__file__).with_name("linear_weights.json")
+OUT = CHECKPOINTS_DIR / "linear_q.json"
+
+
+def train(episodes: int, teacher, seed: int = 20261001) -> LinearQ:
+    """对手和局数由调用者给定。评估时 training 为假，epsilon 为 0。"""
+    rng = random.Random(seed)
+    learner = LinearQ(training=True, rng=rng)
+    for episode in range(episodes):
+        learner.epsilon = 0.30 + (0.05 - 0.30) * episode / max(episodes - 1, 1)
+        agents = [teacher, teacher, teacher, teacher]
+        agents[episode % 4] = learner
+        game = Match("single", kyoku=episode % 8, honba=episode % 3, seed=seed + episode)
+        game.play_hand(agents)
+        if episodes >= 100 and (episode + 1) % 100 == 0:
+            print(f"{episode + 1}/{episodes}", flush=True)
+    learner.training = False
+    learner.epsilon = 0.0
+    return learner
 
 
 def _view(game: Position) -> TurnView:
@@ -56,7 +75,7 @@ def _mean_score(agent, hands: int, seed: int) -> float:
         agents = [teacher, teacher, teacher, teacher]
         agents[seat] = agent
         game = Match("single", kyoku=index % 8, honba=index % 3, seed=seed + index)
-        play_hand(game, agents)
+        game.play_hand(agents)
         total += game.scores[seat]
     return total / hands
 
@@ -78,6 +97,7 @@ def main() -> None:
     learner = train(EPISODES, JudgmentNet(), TRAIN_SEED)
     elapsed = time.perf_counter() - started
     weights = {str(index): value for index, value in learner.weights.items()}
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(weights), encoding="utf-8")
     blank = LinearQ()
     trained_score = _mean_score(learner, EVAL_HANDS, EVAL_SEED)

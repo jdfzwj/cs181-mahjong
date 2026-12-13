@@ -1,5 +1,24 @@
+# Python 和本地开发环境
 __pycache__/
-*.pyc
-teacher/Mortal-S42/runtime/target/
-teacher/Mortal-S42/.cache/
-simulator/_logs/
+*.py[cod]
+/.venv/
+.pytest_cache/
+.DS_Store
+
+# 项目数据和训练产物
+/data/raw/
+/data/cache/
+/data/checkpoints/
+/simulator/_logs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.parquet
+*.log
+!/data/baselines/student_init.pt
+
+# Mortal 发布包
+!/teacher/Mortal-S42/weights/s42-inference.pth
+/teacher/Mortal-S42/runtime/target/
+/teacher/Mortal-S42/.cache/

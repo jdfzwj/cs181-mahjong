@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from .tiles import is_terminal_or_honor
+from simulator.tiles import is_terminal_or_honor
 
 RYANMEN = tuple((suit * 9 + low, suit * 9 + low + 3) for suit in range(3) for low in range(6))
 

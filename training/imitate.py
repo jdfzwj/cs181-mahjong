@@ -8,53 +8,24 @@ from __future__ import annotations
 
 import random
 import time
-from pathlib import Path
 
 import torch
-from torch import nn
 
-from .shanten import shanten
-from .tenhou import read_mjai
-from .houou import TRAIN_MATCHES, VAL_MATCHES, select_games
+from decision.models.imitate import FEAT, Imitate, candidate_rows
+from replay.houou import TRAIN_MATCHES, VAL_MATCHES, select_games
+from replay.tenhou import read_mjai
 
-FEAT = 3 * 71 + 154 + 34 + 34 + 3
-OUT = Path(__file__).with_name("imitate.pt")
+from .paths import CHECKPOINTS_DIR
+
+OUT = CHECKPOINTS_DIR / "imitate.pt"
 EXTRA = 160
-
-
-class Imitate(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(FEAT, 512),
-            nn.ReLU(),
-            nn.Linear(512, 512),
-            nn.ReLU(),
-            nn.Linear(512, 1),
-        )
-
-    def forward(self, feats: torch.Tensor) -> torch.Tensor:
-        return self.net(feats).squeeze(-1)
 
 
 def _rows(decision) -> tuple[torch.Tensor, int] | None:
     actions = decision.view.actions
     if decision.shown not in actions or len(actions) < 2:
         return None
-    context = decision.table.context
-    seats = [value for seat in decision.table.seats for value in seat]
-    rows = []
-    label = 0
-    for index, action in enumerate(actions):
-        cand = decision.view.candidate(action)
-        kind = [0.0] * 34
-        kind[cand.kind] = 1.0
-        counts = [int(value) for value in cand.hand]
-        distance = float(shanten(counts))
-        rows.append(seats + list(context) + list(cand.hand) + kind + [cand.aka, cand.declare, distance])
-        if action == decision.shown:
-            label = index
-    return torch.tensor(rows, dtype=torch.float32), label
+    return candidate_rows(decision.view, decision.table), actions.index(decision.shown)
 
 
 def _pack(decisions) -> list[tuple[torch.Tensor, int]]:
@@ -146,6 +117,7 @@ def main() -> None:
             if idle >= 2:
                 break
     model.load_state_dict(best)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     torch.save(best, OUT)
     rate, greedy, chance = _rates(model, test, device)
     fit_rate, _, _ = _rates(model, fit, device)

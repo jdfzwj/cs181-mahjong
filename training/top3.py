@@ -22,49 +22,36 @@ from itertools import batched, islice
 from multiprocessing import get_context
 from pathlib import Path
 
+import numpy as np
 import torch
-from torch import nn
 
-from .top3_data import FEAT, GENBUTSU, SHANTEN, TSUMO, UKEIRE, candidate_rows, pack_log
-from .houou import GameLog, TRAIN_MATCHES, VAL_MATCHES, iter_games, select_games
+from decision.models.top3 import FEAT, GENBUTSU, SHANTEN, UKEIRE, Ranker, candidate_rows
+from replay.houou import GameLog, TRAIN_MATCHES, VAL_MATCHES, iter_games, select_games
+from replay.tenhou import read_mjai
 
-OUT = Path(__file__).with_name("top3.pt")
-CACHE = Path(__file__).with_name("_logs") / "houou_v1" / "top3_cache.pt"
+from .paths import CACHE_DIR, CHECKPOINTS_DIR
+
+OUT = CHECKPOINTS_DIR / "top3.pt"
+CACHE = CACHE_DIR / "houou_v1" / "top3_cache.pt"
 EXTRA = 240
 WORKERS = 4
 
 
-class Ranker(nn.Module):
-    def __init__(self):
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(FEAT, 768),
-            nn.ReLU(),
-            nn.Linear(768, 768),
-            nn.ReLU(),
-            nn.Linear(768, 1),
-        )
-        nn.init.zeros_(self.net[-1].weight)
-        nn.init.zeros_(self.net[-1].bias)
-        self.prior = nn.Linear(4, 1, bias=False)
-        with torch.no_grad():
-            self.prior.weight.copy_(torch.tensor([[-15.0, 0.15, 4.0, 2.0]]))
-        for param in self.prior.parameters():
-            param.requires_grad = False
+def _rows(decision) -> tuple[np.ndarray, int] | None:
+    actions = decision.view.actions
+    if decision.shown not in actions or len(actions) < 2:
+        return None
+    return candidate_rows(decision.view, decision.table, decision.view.visible, decision.view.draw), actions.index(decision.shown)
 
-    @torch.inference_mode()
-    def choose(self, view):
-        rows = candidate_rows(view, view.public(), view.game.visible_counts(), view.game.draw)
-        scores = self(torch.as_tensor(rows, device=self.prior.weight.device))
-        return view.actions[int(scores.argmax())]
 
-    def forward(self, feats: torch.Tensor) -> torch.Tensor:
-        raw = torch.stack(
-            (feats[..., SHANTEN], feats[..., UKEIRE], feats[..., GENBUTSU], feats[..., TSUMO]),
-            dim=-1,
-        )
-        residual = torch.tanh(self.net(feats).squeeze(-1)) * 6.0
-        return residual + self.prior(raw).squeeze(-1)
+def pack_log(game: GameLog) -> tuple[list[tuple[np.ndarray, int]], int]:
+    decisions, errors = read_mjai(game.events, labels=False)
+    packed = []
+    for decision in decisions:
+        row = _rows(decision)
+        if row is not None:
+            packed.append(row)
+    return packed, errors
 
 
 def more() -> None:
@@ -291,6 +278,7 @@ def main() -> None:
             if idle >= 3:
                 break
     model.load_state_dict(best)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     torch.save(best, OUT)
     top1, top2, top3 = _coverage(model, test, device)
     train1, _, train3 = _coverage(model, fit, device)
