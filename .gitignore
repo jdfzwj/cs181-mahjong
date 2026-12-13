@@ -9,6 +9,7 @@ __pycache__/
 /data/raw/
 /data/cache/
 /data/checkpoints/
+/data/results/
 /simulator/_logs/
 *.pt
 *.pth

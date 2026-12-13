@@ -4,12 +4,42 @@
 
 ```bash
 uv sync --locked
-uv run --locked python -m unittest discover -s tests -t .
 uv run --locked python -m evaluation.hocche
 uv run --locked python -m ui.server
 ```
 
 最后一条命令启动[本地牌桌](http://127.0.0.1:8765)。玩家坐 0 号位，另外三家默认使用 Greedy。每局结算后点击「下一局」继续。
+
+## 与 Mortal S42 对战
+
+[对战入口](evaluation/mortal_duel.py) 让一家受测策略与三家 Mortal 打完整半庄。首次在 WSL 使用时，先获取 Mortal 权重并编译 MJAI 编码器。
+
+```bash
+git lfs pull --include="teacher/Mortal-S42/**"
+uv run --locked python teacher/Mortal-S42/build_runtime.py
+```
+
+可以直接指定策略类，或给无参 PyTorch 策略类加载 `state_dict` 权重。以下两个例子分别使用 Greedy 和仓库自带的学生模型。
+
+```bash
+uv run --locked python -m evaluation.mortal_duel --policy decision:Greedy --games 4 --start 18100 --device cuda
+uv run --locked python -m evaluation.mortal_duel --policy decision.models.student:JudgmentNet --checkpoint data/baselines/student_init.pt --games 1 --device cuda
+```
+
+- `--policy 模块:名称` 也可以指向自定义工厂函数。每场调用一次，传了 `--checkpoint` 时工厂接收关键字参数 `checkpoint`（`Path`），返回实现 `react(position)` 的策略。对战入口会转发可选的 `on_hand_end(seat, score)`。
+- `--device` 控制 Mortal 推理设备。直接加载的 PyTorch 策略默认在 CPU 上以评估模式运行。自定义工厂可以自行选择设备。
+- 每场种子递增，受测座位从 0 到 3 循环。默认只打印逐场结果和汇总。加 `--output data/results/duel.json` 可写入新文件，已有文件不会被覆盖。
+
+已有策略实例可直接传给 Python 接口。下例打一场，返回顺位、点数、和牌与放铳局数、决策耗时等统计。
+
+```python
+from decision import Greedy
+from evaluation.mortal_duel import play
+from teacher.mortal import MortalTeacher
+
+result = play(Greedy(), seed=18100, hero_seat=2, teacher=MortalTeacher(device="cuda"))
+print(result["hero_rank"], result["hero_score"])
+```
 
 ## 目录与职责
 
@@ -20,9 +50,8 @@ uv run --locked python -m ui.server
 | [decision/models/](decision/models/) | 两层学生模型、直接模仿模型和 Top3 排序模型 |
 | [replay/](replay/) | 读取凤凰卓数据，回放 MJAI 与天凤 XML，生成离线监督标签 |
 | [training/](training/) | 牌谱训练、Mortal 蒸馏、线性 Q 实验和产物路径 |
-| [evaluation/](evaluation/) 与 [ui/](ui/) | 何切题对比与本地交互牌桌 |
+| [evaluation/](evaluation/) 与 [ui/](ui/) | 与 Mortal 的半庄对战、何切题对比与本地交互牌桌 |
 | [teacher/](teacher/) | Mortal 的 MJAI 适配器及原始发布包 |
-| [tests/](tests/) | 策略、对局与牌谱的离线回归测试 |
 
 模拟器通过 `Policy.react(position)` 调用四家策略。策略看到的 `Position` 只包含本家手牌、公开信息和合法动作。模拟器无需导入具体策略，贪心、搜索和牌桌也无需加载 Torch。
 
@@ -72,6 +101,7 @@ uv run --locked python -m replay.houou --parquet data/raw --limit 3
 | `data/baselines/student_init.pt` | 两层学生的初始权重，供新检出和回归测试使用 | 保留 |
 | `data/checkpoints/` | 训练权重与历史实验文件，包括 `linear_weights.json` | 忽略 |
 | `data/cache/houou_v1/` | Top3 特征缓存和批量训练分片 | 忽略 |
+| `data/results/` | 可选的 Mortal 对战报告 | 忽略 |
 | `data/raw/` | 可选的本地 Parquet 分片和原始牌谱 | 忽略 |
 
 历史训练产物只保留在本地。新检出可直接使用基线，其他模型需要自行训练或复制相应权重。旧版 `simulator/_logs/houou_v1/` 的同版缓存可以移至 `data/cache/houou_v1/`，早期 XML 缓存请分开保存。
