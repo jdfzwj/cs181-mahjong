@@ -24,7 +24,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .top3_data import FEAT, GENBUTSU, SHANTEN, TSUMO, UKEIRE, pack_log
+from .top3_data import FEAT, GENBUTSU, SHANTEN, TSUMO, UKEIRE, candidate_rows, pack_log
 from .train_logs import EVAL_MATCHES, _ids
 
 OUT = Path(__file__).with_name("top3.pt")
@@ -50,6 +50,12 @@ class Ranker(nn.Module):
             self.prior.weight.copy_(torch.tensor([[-15.0, 0.15, 4.0, 2.0]]))
         for param in self.prior.parameters():
             param.requires_grad = False
+
+    @torch.inference_mode()
+    def choose(self, view):
+        rows = candidate_rows(view, view.public(), view.game.visible_counts(), view.game.draw)
+        scores = self(torch.as_tensor(rows, device=self.prior.weight.device))
+        return view.actions[int(scores.argmax())]
 
     def forward(self, feats: torch.Tensor) -> torch.Tensor:
         raw = torch.stack(

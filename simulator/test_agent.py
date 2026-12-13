@@ -6,10 +6,9 @@ import unittest
 import torch
 
 from simulator.agent import FEATURE_SCALE, Expectimax, Greedy, JudgmentNet, LinearQ, TurnView, play_hand
-from simulator.game import Discard
 from simulator.belief import SeatBelief, wait_rate
 from simulator.features import DIM, START, vector
-from simulator.game import Game
+from simulator.match import Match
 from simulator.reading import classify, readings
 from simulator.shanten import shanten
 
@@ -152,7 +151,7 @@ class ModeTests(unittest.TestCase):
         river = {2: "9p 9s E S W P F C 1m"}
 
         def labeled(game):
-            actions = [action for action in game.legal_actions(0) if isinstance(action, Discard)]
+            actions = game.discards
             return TurnView(game, 0, actions).mode()
 
         self.assertEqual(labeled(pose(hand)), "进攻")
@@ -165,7 +164,7 @@ class ModeTests(unittest.TestCase):
         hand = "2m 3m 4m 5m 6m 7m 4p 5p 6p 3s 4s 5s 8s 1m"
         river = {2: "9p 9s E S W P F C 1m"}
         game = pose(hand, river, (2,), scores=[42000, 20000, 20000, 20000], kyoku=4)
-        actions = [action for action in game.legal_actions(0) if isinstance(action, Discard)]
+        actions = game.discards
         view = TurnView(game, 0, actions)
         self.assertEqual(view.mode(), "防守")
         shown = next(action for action in actions if view.kind(action) == 25 and not action.riichi)
@@ -200,7 +199,7 @@ class NetTests(unittest.TestCase):
         from simulator.game import River
         from simulator.hocche import pose
         from simulator.net import public_table
-        from simulator.tiles import parse_tile
+        from simulator.tiles import Tile
 
         game = pose("2m 3m 4m 5m 6m 7m 4p 5p 6p 3s 4s 5s 8s 1m")
         before = public_table(game, 0)
@@ -209,7 +208,7 @@ class NetTests(unittest.TestCase):
         self.assertEqual(public_table(game, 0), before)
         net = JudgmentNet(seed=0)
         same = net.threats(before)
-        game.players[1].river.append(River(parse_tile("9m", 999)))
+        game.players[1].river.append(River(Tile(32)))
         other = net.threats(public_table(game, 0))
         self.assertFalse(torch.allclose(same, other))
 
@@ -232,10 +231,10 @@ class NetTests(unittest.TestCase):
         table = public_table(pose("2m 3m 4m 5m 6m 7m 4p 5p 6p 3s 4s 5s 8s 1m"), 0)
         net = JudgmentNet(learning=True, seed=0)
         target = torch.ones(3, 8)
-        before = float(torch.nn.functional.mse_loss(net.threats(table), target))
+        before = torch.nn.functional.mse_loss(net.threats(table), target).item()
         for _ in range(40):
             net.learn_threat(table, target)
-        after = float(torch.nn.functional.mse_loss(net.threats(table), target))
+        after = torch.nn.functional.mse_loss(net.threats(table), target).item()
         self.assertLess(after, before)
 
     def test_shown_discard_moves_ahead(self):
@@ -243,11 +242,12 @@ class NetTests(unittest.TestCase):
 
         hand = "2m 3m 4m 5m 6m 7m 4p 5p 6p 3s 4s 5s 8s 1m"
         game = pose(hand)
-        actions = [action for action in game.legal_actions(0) if isinstance(action, Discard)]
+        actions = game.discards
         view = TurnView(game, 0, actions)
         shown = next(action for action in actions if view.kind(action) == 25 and not action.riichi)
         net = JudgmentNet(learning=True, seed=0)
 
+        @torch.no_grad()
         def gap():
             scores = {action.uid: float(net.forward(view.candidate(action))) for action in actions if not action.riichi}
             others = [value for uid, value in scores.items() if uid != shown.uid]
@@ -260,7 +260,7 @@ class NetTests(unittest.TestCase):
         self.assertGreater(gap(), 0.0)
 
     def test_hand_conserves_points(self):
-        game = Game(rng=random.Random(4))
+        game = Match("single", seed=4)
         play_hand(game, [JudgmentNet(seed=1), JudgmentNet(seed=2), JudgmentNet(seed=3), JudgmentNet(seed=4)])
         self.assertTrue(game.finished)
         self.assertEqual(sum(game.scores) + 1000 * game.sticks, 100000)
@@ -268,7 +268,7 @@ class NetTests(unittest.TestCase):
 
 class SearchTests(unittest.TestCase):
     def _choose(self, game):
-        actions = [action for action in game.legal_actions(0) if isinstance(action, Discard)]
+        actions = game.discards
         view = TurnView(game, 0, actions)
         action = Expectimax().choose(view)
         tile = next(tile for tile in game.players[0].hand if tile.uid == action.uid)
@@ -328,20 +328,20 @@ class UpdateTests(unittest.TestCase):
 
 class PlayTests(unittest.TestCase):
     def test_greedy_hand_conserves_points(self):
-        game = Game(rng=random.Random(1))
+        game = Match("single", seed=1)
         play_hand(game, [Greedy(), Greedy(), Greedy(), Greedy()])
         self.assertTrue(game.finished)
         self.assertEqual(sum(game.scores) + 1000 * game.sticks, 100000)
 
     def test_expectimax_hand_conserves_points(self):
-        game = Game(rng=random.Random(2))
+        game = Match("single", seed=2)
         play_hand(game, [Expectimax(), Greedy(), Greedy(), Greedy()])
         self.assertTrue(game.finished)
         self.assertEqual(sum(game.scores) + 1000 * game.sticks, 100000)
 
     def test_q_learns_from_zero_on_one_hand(self):
         learner = LinearQ(training=True, epsilon=1.0, rng=random.Random(3))
-        game = Game(rng=random.Random(3))
+        game = Match("single", seed=3)
         play_hand(game, [learner, Greedy(), Greedy(), Greedy()])
         self.assertTrue(game.finished)
         self.assertTrue(learner.weights)

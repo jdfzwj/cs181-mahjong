@@ -2,67 +2,60 @@
 
 from __future__ import annotations
 
-import random
-from collections import deque
+from riichienv import GameRule, HandEvaluator, RiichiEnv
+from riichienv.convert import mjai_to_tid, tid_to_mjai
 
 from .agent import Expectimax, Greedy, TurnView, _ukeire, _without
-from .game import Game, River
-from .hand import is_agari_shape
+from .game import Discard, Player, Position, River, replay_discards
 from .shanten import shanten
-from .tiles import counts_of, parse_tile
+from .tiles import Tile, counts_of
 
 
-def _take(pool: list, token: str):
-    aka = token.endswith("*")
-    kind = parse_tile(token[:-1] if aka else token, 0).kind
-    for index, tile in enumerate(pool):
-        if tile.kind == kind and tile.aka == aka:
-            return pool.pop(index)
-    raise KeyError(token)
+def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...] = (),
+         dora: str | None = None, scores=None, kyoku: int = 0, wall: int | None = None) -> Position:
+    """何切题只有局部信息。由引擎产生本家弃牌候选，题设覆盖公开场况。"""
+    pool = [Tile(uid) for uid in range(136)]
 
+    def take(token):
+        tile = Tile(mjai_to_tid(token.replace("*", "r")))
+        for i, candidate in enumerate(pool):
+            if (candidate.kind, candidate.aka) == (tile.kind, tile.aka):
+                return pool.pop(i)
+        raise ValueError(f"题设中 {token} 超出牌数")
 
-def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...] = (), dora: str | None = None, scores=None, kyoku: int = 0, wall: int | None = None):
-    game = Game(scores=scores, kyoku=kyoku, dealer=0, rng=random.Random(0))
-    pool: list = []
-    for seat in game.players:
-        pool.extend(seat.hand)
-        seat.hand.clear()
-        seat.first_action = False
-    pool.extend(game.live)
-    game.live.clear()
-    if dora:
-        indicator = _take(pool, dora)
-        game.dead[5] = indicator
-    who = game.players[0]
-    for token in hand.split():
-        who.hand.append(_take(pool, token))
-    if len(who.hand) != 14:
-        raise ValueError(f"手牌是 {len(who.hand)} 张")
+    players = [Player(riichi=seat in riichi) for seat in range(4)]
+    tiles = [take(token) for token in hand.split()]
+    if len(tiles) != 14:
+        raise ValueError(f"手牌是 {len(tiles)} 张")
+    players[0].hand = tiles
     for seat, spec in (rivers or {}).items():
-        tiles = [_take(pool, token) for token in spec.split()]
-        for index, tile in enumerate(tiles):
-            declared = seat in riichi and index == len(tiles) - 1
-            game.players[seat].river.append(River(tile, riichi=declared))
-    for seat in riichi:
-        game.players[seat].riichi = True
-    for seat in range(1, 4):
-        while len(game.players[seat].hand) < 13:
-            game.players[seat].hand.append(pool.pop())
-    game.live = deque(pool if wall is None else list(pool)[:wall])
-    game.current = 0
-    game.phase = "turn"
-    game.can_tsumo = True
-    game.last_draw = who.hand[-1]
-    game.finished = False
-    return game
+        river = [River(take(token)) for token in spec.split()]
+        if river and seat in riichi:
+            river[-1].riichi = True
+        players[seat].river = river
+    marker = take(dora) if dora else pool[-1]
+    scores = list(scores) if scores is not None else [25000] * 4
+    live = wall if wall is not None else 69 - sum(len(p.river) for p in players)
+    env = RiichiEnv(rule=GameRule.default_mjsoul())
+    env.apply_event({"type": "start_game"})
+    env.apply_event({
+        "type": "start_kyoku", "bakaze": "ESWN"[kyoku // 4], "kyoku": kyoku % 4 + 1,
+        "oya": 0, "honba": 0, "kyotaku": len(riichi), "scores": scores,
+        "dora_marker": marker.mjai(), "tehais": [[t.mjai() for t in tiles[:-1]]] + [["?"] * 13] * 3,
+    })
+    env.apply_event({"type": "tsumo", "actor": 0, "pai": tiles[-1].mjai()})
+    actions = [
+        Discard(t.uid, a.riichi) for a in replay_discards(env.get_observation(0))
+        for t in tiles if t.mjai() == tid_to_mjai(a.uid) and (not a.riichi or live >= 4)
+    ]
+    return Position(0, players, scores, 0, kyoku, 0, len(riichi), [marker], live, actions, tiles[-1].uid)
 
 
-def _view(game: Game) -> TurnView:
-    actions = [action for action in game.legal_actions(0) if action.__class__.__name__ == "Discard"]
-    return TurnView(game, 0, actions)
+def _view(game: Position) -> TurnView:
+    return TurnView(game, 0, game.discards)
 
 
-def _name(game: Game, action) -> str:
+def _name(game: Position, action) -> str:
     tile = next(tile for tile in game.players[0].hand if tile.uid == action.uid)
     return tile.name() + (" 立直" if action.riichi else "")
 
@@ -75,25 +68,18 @@ def _ryanmen(kinds: set[int]) -> bool:
 
 
 def _waits_of(counts: list[int]) -> set[int]:
-    ready = set()
-    for kind in range(34):
-        if counts[kind] >= 4:
-            continue
-        counts[kind] += 1
-        if is_agari_shape(tuple(counts), 4):
-            ready.add(kind)
-        counts[kind] -= 1
-    return ready
+    tiles = [k * 4 + n for k, count in enumerate(counts) for n in range(count)]
+    return set(HandEvaluator(tiles).get_waits())
 
 
-def _good_mass(game: Game, action) -> float:
+def _good_mass(game: Position, action) -> float:
     hand = _without(game, 0, action)
     counts = counts_of(hand)
-    distance = shanten(counts, 4)
+    distance = shanten(counts)
     if distance <= 0:
         return 8.0 if _ryanmen(_waits_of(counts)) else 1.0
     kind = next(tile.kind for tile in game.players[0].hand if tile.uid == action.uid)
-    total, mask = _ukeire(game, 0, hand, kind)
+    total, mask = _ukeire(game, hand, kind)
     if distance > 1:
         return float(total)
     mass = 0.0
@@ -107,7 +93,7 @@ def _good_mass(game: Game, action) -> float:
     return mass
 
 
-def _candidates(game: Game, view: TurnView):
+def _candidates(game: Position, view: TurnView):
     rows = []
     for action in view.actions:
         if action.riichi:

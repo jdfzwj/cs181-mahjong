@@ -1,14 +1,10 @@
-"""和牌形、面子拆分、听牌。
-
-标准形是四面子加一对。七对子、国士无双另外判断。
-面子拆分会穷尽每一种将，再把剩下的牌拆成刻子或顺子。
-"""
+"""为听牌形监督标签枚举所有拆法，保留同一张牌可形成的多种等待。"""
 
 from __future__ import annotations
 
 from functools import lru_cache
 
-from .tiles import TERMINALS_HONORS, counts_of
+from .tiles import TERMINALS_HONORS
 
 
 def _as_tuple(counts) -> tuple[int, ...]:
@@ -78,55 +74,3 @@ def is_kokushi(counts) -> bool:
         elif n:
             return False
     return sum(1 for i in TERMINALS_HONORS if counts[i] == 2) == 1
-
-
-def kokushi_thirteen_wait(counts_without_win) -> bool:
-    counts = _as_tuple(counts_without_win)
-    return all(counts[i] == 1 for i in TERMINALS_HONORS) and sum(counts) == 13
-
-
-def is_agari_shape(counts, n_melds: int) -> bool:
-    counts = _as_tuple(counts)
-    if n_melds == 4 and (is_chiitoitsu(counts) or is_kokushi(counts)):
-        return True
-    return bool(decompositions(counts, n_melds))
-
-
-def waits(concealed: list, n_melds: int) -> set[int]:
-    """形式听牌的待牌。不管外面还剩没有，空听也算听。"""
-    base = counts_of(concealed)
-    if sum(base) != 3 * n_melds + 1:
-        return set()
-    ready = set()
-    for kind in range(34):
-        if base[kind] >= 4:
-            continue
-        base[kind] += 1
-        if is_agari_shape(tuple(base), n_melds):
-            ready.add(kind)
-        base[kind] -= 1
-    return ready
-
-
-def chuuren_extra(counts) -> int | None:
-    """清九莲的形态。返回多出来的那一张；纯正九莲由和牌张决定，不在这里区分。"""
-    counts = _as_tuple(counts)
-    if sum(counts) != 14:
-        return None
-    for suit in range(3):
-        base = suit * 9
-        if any(counts[i] for i in range(34) if i < base or i >= base + 9):
-            continue
-        extra = None
-        ok = True
-        for rank in range(9):
-            need = 3 if rank in (0, 8) else 1
-            have = counts[base + rank]
-            if have == need + 1 and extra is None:
-                extra = base + rank
-            elif have != need:
-                ok = False
-                break
-        if ok and extra is not None:
-            return extra
-    return None

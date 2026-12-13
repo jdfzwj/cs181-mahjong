@@ -1,10 +1,6 @@
-"""雀魂四人段位场规则模拟器。
+"""四人立直麻将决策研究。对局由 RiichiEnv 驱动。"""
 
-只模拟对局规则和点数，不训练、不接出牌策略。
-"""
+from .game import Discard, Position
+from .match import HandResult, Match
 
-from .game import Game, HandResult
-from .match import Match
-from .tiles import Tile, parse_tiles
-
-__all__ = ["Game", "HandResult", "Match", "Tile", "parse_tiles"]
+__all__ = ["Discard", "HandResult", "Match", "Position"]

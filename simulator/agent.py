@@ -12,119 +12,94 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 
+from riichienv import Action, ActionType, Conditions, HandEvaluator, calculate_shanten
+
 from .belief import SeatBelief, rate_tables
 from .features import vector
-from .game import (
-    Ankan,
-    Chi,
-    Daiminkan,
-    Discard,
-    Game,
-    Kakan,
-    Kyuushu,
-    Pass,
-    Pon,
-    Ron,
-    Tsumo,
-)
-from .hand import waits
+from .game import Choice, Discard, Position
+from .match import Match
 from .net import DiscardView, JudgmentNet, public_table
-from .score import ron_points, tsumo_points
-from .shanten import shanten
-from .teacher import MortalClosed
-from .tiles import EAST, Tile, aka_count, counts_of, next_dora
-from .yaku import ScoreContext, score_hand
-
+from .shanten import improving_tiles, shanten
+from .tiles import EAST, Tile, counts_of, next_dora
 
 MODES = {"进攻": 0, "平衡": 1, "防守": 2}
 
 
-def _sync_teacher(teacher, game: Game) -> None:
-    try:
-        teacher.sync(game)
-    except MortalClosed:
-        return
-
-
-def play_hand(game: Game, agents: list, teacher=None, play_own: bool = False, tally: list | None = None) -> None:
-    steps = 0
-    pending: dict[int, tuple] = {}
+def play_hand(match: Match, agents: list, teacher=None, play_own: bool = False, tally: list | None = None):
+    """从当前决策点打到本局结算。跨局状态由同一环境维护。"""
+    if match.finished or len(agents) != 4:
+        raise ValueError("需要未结束的对局和四家策略")
+    pending = {}
     if teacher is not None:
-        teacher.open(game)
-    while not game.finished:
-        steps += 1
-        if steps > 500:
-            raise RuntimeError("一局超过 500 步")
-        actors = game.actors()
-        if not actors:
-            raise RuntimeError(f"没有行动者，阶段 {game.phase}")
-        player = actors[0]
-        actions = game.legal_actions(player)
-        if not actions:
-            raise RuntimeError(f"玩家 {player} 没有合法动作")
-        if game.phase != "turn":
-            if teacher is not None and not teacher.closed:
-                game.act(player, teacher.call(game, player, actions))
-                _sync_teacher(teacher, game)
+        teacher.open()
+    while True:
+        choices = {}
+        for seat, position in match.positions.items():
+            if teacher is None:
+                choice = choose_action(position, agents[seat], pending)
             else:
-                game.act(player, _answer(game, player, actions))
-            continue
-        if teacher is not None and not teacher.closed:
-            agent = agents[player]
-            shown = teacher.turn(game, player, actions)
-            chosen = shown
-            if isinstance(shown, Discard) and isinstance(agent, (LinearQ, JudgmentNet)):
-                discards = [action for action in actions if isinstance(action, Discard)]
-                view = TurnView(game, player, discards)
-                if isinstance(agent, LinearQ) and agent.training:
-                    others = [view.features(action) for action in discards if action != shown]
-                    agent.learn(view.features(shown), others)
-                elif isinstance(agent, JudgmentNet) and agent.learning:
-                    agent.learn(view, shown)
-                elif play_own:
-                    chosen = agent.choose(view)
-                    if tally is not None:
-                        tally[0] += chosen == shown
-                        tally[1] += chosen.uid == shown.uid
-                        tally[2] += 1
-                elif tally is not None and isinstance(agent, JudgmentNet):
-                    picked = agent.choose(view)
-                    tally[0] += picked == shown
-                    tally[1] += picked.uid == shown.uid
-                    tally[2] += 1
-            game.act(player, chosen)
-            _sync_teacher(teacher, game)
-            continue
-        if any(isinstance(action, Tsumo) for action in actions):
-            game.act(player, Tsumo())
-            continue
-        if any(isinstance(action, Kyuushu) for action in actions):
-            game.act(player, Kyuushu())
-            continue
-        kan = _kan_action(game, player, actions)
-        if kan is not None:
-            game.act(player, kan)
-            continue
-        discards = [action for action in actions if isinstance(action, Discard)]
-        if not discards:
-            raise RuntimeError(f"玩家 {player} 没有可打的牌")
-        view = TurnView(game, player, discards)
-        agent = agents[player]
-        if isinstance(agent, LinearQ):
-            rows = [view.features(item) for item in discards]
-            if agent.training and player in pending:
-                score0, feats, group = pending.pop(player)
-                agent.update(feats, group, float(game.scores[player] - score0), rows)
-            chosen = agent.choose(view)
-            if agent.training:
-                pending[player] = (game.scores[player], view.features(chosen), rows)
-        else:
-            chosen = agent.choose(view) if hasattr(agent, "choose") else view.greedy()
-        game.act(player, chosen)
-    for seat, (score0, feats, group) in pending.items():
-        agent = agents[seat]
-        if isinstance(agent, LinearQ) and agent.training:
-            agent.update(feats, group, float(game.scores[seat] - score0), None)
+                shown = teacher.choose(match.observations[seat], position.actions)
+                choice = _imitate(position, agents[seat], shown, play_own, tally)
+            choices[seat] = choice
+        result = match.step(choices)
+        if teacher is not None and match.declaration is not None:
+            teacher.observe(match.declaration)
+        if result is not None:
+            for seat, (score, features, group) in pending.items():
+                agents[seat].update(features, group, float(result.scores[seat] - score), None)
+            return result
+
+
+def _imitate(game: Position, agent, shown: Choice, play_own: bool, tally) -> Choice:
+    if not isinstance(shown, Discard) or not isinstance(agent, (LinearQ, JudgmentNet)):
+        return shown
+    view = TurnView(game, game.player, game.discards)
+    if isinstance(agent, LinearQ) and agent.training:
+        agent.learn(view.features(shown), [view.features(a) for a in view.actions if a != shown])
+    elif isinstance(agent, JudgmentNet) and agent.learning:
+        agent.learn(view, shown)
+    elif play_own or tally is not None:
+        picked = agent.choose(view)
+        if tally is not None:
+            tally[0] += picked == shown
+            tally[1] += picked.uid == shown.uid
+            tally[2] += 1
+        if play_own:
+            return picked
+    return shown
+
+
+def choose_action(game: Position, agent, pending=None) -> Choice:
+    """命令行和牌桌共用的动作选择。策略只能接触本家观测。"""
+    if hasattr(agent, "react"):
+        return agent.react(game)
+    player = game.player
+    native = [a for a in game.actions if isinstance(a, Action)]
+    for action in native:
+        if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
+            return action
+    if not game.discards:
+        return _answer(game, native)
+    if native and (kan := _kan_action(game, native)) is not None:
+        return kan
+    view = TurnView(game, player, game.discards)
+    if isinstance(agent, LinearQ) and agent.training and pending is not None:
+        rows = [view.features(item) for item in view.actions]
+        if player in pending:
+            score, feats, group = pending[player]
+            agent.update(feats, group, float(game.scores[player] - score), rows)
+        chosen = agent.choose(view)
+        pending[player] = (game.scores[player], view.features(chosen), rows)
+        return chosen
+    return agent.choose(view)
+
+
+class RandomPolicy:
+    def __init__(self, seed: int | None = None):
+        self.rng = random.Random(seed)
+
+    def react(self, game: Position) -> Choice:
+        return self.rng.choice(game.actions)
 
 
 class Greedy:
@@ -194,7 +169,7 @@ def train(episodes: int, teacher, seed: int = 20261001) -> LinearQ:
         learner.epsilon = 0.30 + (0.05 - 0.30) * episode / max(episodes - 1, 1)
         agents = [teacher, teacher, teacher, teacher]
         agents[episode % 4] = learner
-        game = Game(kyoku=episode % 8, honba=episode % 3, dealer=episode % 4, rng=random.Random(seed + episode))
+        game = Match("single", kyoku=episode % 8, honba=episode % 3, seed=seed + episode)
         play_hand(game, agents)
         if episodes >= 100 and (episode + 1) % 100 == 0:
             print(f"{episode + 1}/{episodes}", flush=True)
@@ -206,7 +181,9 @@ def train(episodes: int, teacher, seed: int = 20261001) -> LinearQ:
 class TurnView:
     """一次出牌决策里，信念、向听和危险度只算一遍。"""
 
-    def __init__(self, game: Game, player: int, actions: list[Discard]):
+    def __init__(self, game: Position, player: int, actions: list[Discard]):
+        if player != game.player:
+            raise ValueError("观测与行动者不匹配")
         self.game = game
         self.player = player
         self.actions = actions
@@ -214,7 +191,7 @@ class TurnView:
         self._beliefs = _beliefs(game)
         self._furiten = [_furiten(game, seat) for seat in range(4)]
         self._pay = [_liability(game, seat) for seat in range(4)]
-        self._remaining = _remaining(game, player)
+        self._remaining = _remaining(game)
         self._rates = [
             None if seat == player else rate_tables(self._furiten[seat], self._remaining) for seat in range(4)
         ]
@@ -285,7 +262,7 @@ class TurnView:
         game, player = self.game, self.player
         who = game.players[player]
         kind = self.kind(action)
-        has_yaku = core["distance"] <= 0 and _ron_yaku(game, player, core["hand"], action.riichi or who.riichi)
+        has_yaku = core["distance"] <= 0 and _ron_yaku(game, core["hand"], action.riichi or who.riichi)
         others = [game.scores[seat] for seat in range(4) if seat != player]
         gap = (max(others) - game.scores[player]) / 40000
         meld, own_river, opp_rivers, dora, indicators = self._tables()
@@ -327,7 +304,7 @@ class TurnView:
             min(game.sticks, 4) / 4,
             max(-1.0, min(1.0, (game.scores[player] - 25000) / 50000)),
             1.0 if game.scores[player] >= max(game.scores) else 0.0,
-            len(game.live) / 70,
+            game.live_count / 70,
             len(who.melds) / 4,
             1.0 if all(group.kind == "ankan" for group in who.melds) else 0.0,
             EAST + (player - game.dealer) % 4,
@@ -352,7 +329,7 @@ class TurnView:
                 best = action
         assert best is not None
         riichi = next((action for action in self.actions if action.riichi and action.uid == best.uid), None)
-        if riichi is not None and not _ron_yaku(self.game, self.player, self._core_of(best)["hand"], False):
+        if riichi is not None and not _ron_yaku(self.game, self._core_of(best)["hand"], False):
             return riichi
         return best
 
@@ -377,7 +354,7 @@ class TurnView:
         for action in self.actions:
             if action.riichi and facing:
                 core = self._core_of(action)
-                if core["distance"] <= 0 and _ron_yaku(self.game, self.player, core["hand"], False):
+                if core["distance"] <= 0 and _ron_yaku(self.game, core["hand"], False):
                     continue
             key = (self._value(action), -self.kind(action))
             if best_key is None or key > best_key:
@@ -395,7 +372,7 @@ class TurnView:
         probability, loss = self._threat(self.kind(action))
         core = {
             "hand": hand,
-            "distance": shanten(counts_of(hand), _melds_left(self.game, self.player)),
+            "distance": calculate_shanten([t.uid for t in hand]),
             "probability": probability,
             "loss": loss,
         }
@@ -405,7 +382,7 @@ class TurnView:
     def _ukeire(self, action: Discard) -> int:
         core = self._core_of(action)
         if "ukeire" not in core:
-            total, mask = _ukeire(self.game, self.player, core["hand"], self.kind(action))
+            total, mask = _ukeire(self.game, core["hand"], self.kind(action))
             core["ukeire"] = total
             core["accept"] = mask
         return core["ukeire"]
@@ -500,15 +477,15 @@ class TurnView:
             opp_rivers.append(counts)
         dora = [0.0] * 34
         indicators = [0.0] * 34
-        for index in range(game.n_dora):
-            indicator = game.dead[5 + 2 * index].kind
+        for marker in game.indicators:
+            indicator = marker.kind
             indicators[indicator] = 1.0
             dora[next_dora(indicator)] = 1.0
         self._visible = (meld, own_river, opp_rivers, dora, indicators)
         return self._visible
 
 
-def _beliefs(game: Game) -> list[SeatBelief]:
+def _beliefs(game: Position) -> list[SeatBelief]:
     seats = [SeatBelief() for _ in range(4)]
     for seat, belief in enumerate(seats):
         for item in game.players[seat].river:
@@ -518,7 +495,7 @@ def _beliefs(game: Game) -> list[SeatBelief]:
     return seats
 
 
-def _furiten(game: Game, seat: int) -> set[int]:
+def _furiten(game: Position, seat: int) -> set[int]:
     who = game.players[seat]
     kinds = {item.tile.kind for item in who.river}
     thrown = len(who.river)
@@ -530,7 +507,7 @@ def _furiten(game: Game, seat: int) -> set[int]:
     return kinds
 
 
-def _liability(game: Game, seat: int) -> int:
+def _liability(game: Position, seat: int) -> int:
     dealer = seat == game.dealer
     if game.players[seat].riichi:
         base = 2900 if dealer else 2000
@@ -539,25 +516,25 @@ def _liability(game: Game, seat: int) -> int:
     return base + 300 * game.honba
 
 
-def _tenpai_value(game: Game, player: int, hand: list[Tile], declare: bool, discarded: int) -> float:
+def _tenpai_value(game: Position, player: int, hand: list[Tile], declare: bool, discarded: int) -> float:
     use_riichi = declare or game.players[player].riichi
-    ready = waits(hand, _melds_left(game, player))
-    remaining = _remaining_hand(game, player, hand)
+    ready = _waits(game, hand)
+    remaining = _remaining(game, hand)
     remaining[discarded] = max(0, remaining[discarded] - 1)
     best = None
     ukeire = 0
     for kind in ready:
-        scored = _score_ron(game, player, hand, kind, use_riichi)
+        scored = _score(game, hand, kind, use_riichi)
         if scored is None:
             continue
         ukeire += remaining[kind]
-        points = _ron_receive(game, player, scored)
+        points = scored.ron_agari + 300 * game.honba + 1000 * game.sticks
         if best is None or points > best:
             best = points
     if best is None or ukeire <= 0:
         return 0.0
     unseen = sum(remaining)
-    draws = max(1, len(game.live) // 4)
+    draws = max(1, game.live_count // 4)
     safe = max(unseen - ukeire, 0) / unseen if unseen else 1.0
     chance = 1 - safe**draws
     if declare:
@@ -565,25 +542,27 @@ def _tenpai_value(game: Game, player: int, hand: list[Tile], declare: bool, disc
     return chance * best
 
 
-def _draw_value(game: Game, player: int, hand: list[Tile], discarded: int) -> float:
-    remaining = _remaining_hand(game, player, hand)
+def _draw_value(game: Position, player: int, hand: list[Tile], discarded: int) -> float:
+    remaining = _remaining(game, hand)
     remaining[discarded] = max(0, remaining[discarded] - 1)
     total = sum(remaining)
     counts = counts_of(hand)
-    n_melds = _melds_left(game, player)
     if total <= 0:
-        return _progress(shanten(counts, n_melds))
+        return _progress(shanten(counts))
     acc = 0.0
     for kind, copies in enumerate(remaining):
         if copies <= 0:
             continue
         counts[kind] += 1
-        distance = shanten(counts, n_melds)
+        distance = shanten(counts)
         if distance < 0:
-            scored = _score_tsumo(game, player, hand, kind)
-            value = _tsumo_receive(game, player, scored) if scored is not None else 0.0
+            scored = _score(game, hand, kind, tsumo=True)
+            value = 0.0
+            if scored is not None:
+                value = scored.tsumo_agari_ko * (3 if player == game.dealer else 2)
+                value += scored.tsumo_agari_oya + 300 * game.honba + 1000 * game.sticks
         elif distance == 0:
-            value = _best_tenpai_after(game, player, hand, kind, discarded, n_melds)
+            value = _best_tenpai_after(game, player, hand, kind, discarded)
         else:
             value = _progress(distance)
         counts[kind] -= 1
@@ -591,8 +570,8 @@ def _draw_value(game: Game, player: int, hand: list[Tile], discarded: int) -> fl
     return acc / total
 
 
-def _best_tenpai_after(game: Game, player: int, hand: list[Tile], drawn: int, discarded: int, n_melds: int) -> float:
-    extra = Tile(drawn, False, -2)
+def _best_tenpai_after(game: Position, player: int, hand: list[Tile], drawn: int, discarded: int) -> float:
+    extra = Tile(_extra_uid(hand, drawn))
     trial = hand + [extra]
     facing = any(seat != player and game.players[seat].riichi for seat in range(4))
     best = 0.0
@@ -602,13 +581,16 @@ def _best_tenpai_after(game: Game, player: int, hand: list[Tile], drawn: int, di
             continue
         seen.add(tile.kind)
         left = [item for item in trial if item is not tile]
-        if shanten(counts_of(left), n_melds) > 0:
+        if shanten(counts_of(left)) > 0:
             continue
         dama = _tenpai_value(game, player, left, False, discarded)
         if facing and dama > 0:
             best = max(best, dama)
             continue
-        best = max(best, dama, _tenpai_value(game, player, left, True, discarded))
+        best = max(best, dama)
+        who = game.players[player]
+        if not who.riichi and all(not m.native.opened for m in who.melds) and game.scores[player] >= 1000:
+            best = max(best, _tenpai_value(game, player, left, True, discarded))
     return best
 
 
@@ -620,183 +602,85 @@ def _progress(distance: int) -> float:
     return 0.0
 
 
-def _ron_yaku(game: Game, player: int, hand: list[Tile], riichi: bool) -> bool:
-    for kind in waits(hand, _melds_left(game, player)):
-        if _score_ron(game, player, hand, kind, riichi) is not None:
+def _ron_yaku(game: Position, hand: list[Tile], riichi: bool) -> bool:
+    for kind in _waits(game, hand):
+        if _score(game, hand, kind, riichi) is not None:
             return True
     return False
 
 
-def _ukeire(game: Game, player: int, hand: list[Tile], discarded: int | None = None) -> tuple[int, list[int]]:
+def _ukeire(game: Position, hand: list[Tile], discarded: int | None = None) -> tuple[int, list[int]]:
     counts = counts_of(hand)
-    n_melds = _melds_left(game, player)
-    base = shanten(counts, n_melds)
-    remaining = _remaining_hand(game, player, hand)
+    remaining = _remaining(game, hand)
     if discarded is not None:
         remaining[discarded] = max(0, remaining[discarded] - 1)
-    total = 0
-    mask = [0] * 34
-    for kind, copies in enumerate(remaining):
-        if copies <= 0 or counts[kind] >= 4:
-            continue
-        counts[kind] += 1
-        if shanten(counts, n_melds) < base:
-            total += copies
-            mask[kind] = copies
-        counts[kind] -= 1
-    return total, mask
+    mask = improving_tiles(counts, remaining)
+    return sum(mask), mask
 
 
-def _score_ron(game: Game, player: int, hand: list[Tile], win_kind: int, riichi: bool):
-    who = game.players[player]
-    tiles = list(hand) + [Tile(win_kind, False, -1)]
-    ctx = _context(game, player, tiles, win_kind, False, riichi or who.riichi)
-    return score_hand(counts_of(tiles), [tile.kind for tile in tiles] + _meld_kinds(who), ctx)
+def _waits(game: Position, hand: list[Tile]) -> list[int]:
+    melds = [m.native for m in game.players[game.player].melds]
+    return HandEvaluator([t.uid for t in hand], melds).get_waits()
 
 
-def _score_tsumo(game: Game, player: int, hand: list[Tile], win_kind: int):
-    who = game.players[player]
-    tiles = list(hand) + [Tile(win_kind, False, -1)]
-    ctx = _context(game, player, tiles, win_kind, True, who.riichi)
-    return score_hand(counts_of(tiles), [tile.kind for tile in tiles] + _meld_kinds(who), ctx)
+def _extra_uid(hand: list[Tile], kind: int) -> int:
+    # 对未知的下一张牌按普通牌估值，避免把每一张五都算成赤五。
+    used = {t.uid for t in hand}
+    return next(4 * kind + i for i in (1, 2, 3, 0) if 4 * kind + i not in used)
 
 
-def _context(game, player, tiles, win_kind, is_tsumo, riichi) -> ScoreContext:
-    who = game.players[player]
-    indicators = tuple(game.dead[5 + 2 * index].kind for index in range(game.n_dora))
-    return ScoreContext(
-        win_kind=win_kind,
-        is_tsumo=is_tsumo,
-        seat_wind=EAST + (player - game.dealer) % 4,
-        round_wind=EAST + game.kyoku // 4,
-        riichi=riichi,
-        double_riichi=who.double_riichi,
-        ippatsu=who.ippatsu,
-        dora_indicators=indicators,
-        aka=aka_count(tiles) + aka_count(tile for meld in who.melds for tile in meld.tiles),
-        open_melds=tuple(meld.view() for meld in who.melds),
+def _score(game: Position, hand: list[Tile], kind: int, riichi=False, tsumo=False):
+    who = game.players[game.player]
+    win = _extra_uid(hand, kind)
+    evaluator = HandEvaluator([t.uid for t in hand] + [win], [m.native for m in who.melds])
+    conditions = Conditions(
+        tsumo=tsumo, riichi=riichi or who.riichi,
+        player_wind=(game.player - game.dealer) % 4, round_wind=game.kyoku // 4,
     )
+    result = evaluator.calc(win, [t.uid for t in game.indicators], conditions)
+    return result if result.is_win else None
 
 
-def _ron_receive(game: Game, player: int, scored) -> int:
-    return ron_points(scored.han, scored.fu, scored.yakuman, player == game.dealer) + 300 * game.honba + 1000 * game.sticks
-
-
-def _tsumo_receive(game: Game, player: int, scored) -> int:
-    dealer_pay, child_pay = tsumo_points(scored.han, scored.fu, scored.yakuman, player == game.dealer)
-    gain = 3 * dealer_pay if player == game.dealer else dealer_pay + 2 * child_pay
-    return gain + 300 * game.honba + 1000 * game.sticks
-
-
-def _answer(game: Game, player: int, actions: list):
-    if any(isinstance(action, Ron) for action in actions):
-        return next(action for action in actions if isinstance(action, Ron))
-    if any(isinstance(action, Kyuushu) for action in actions):
-        return next(action for action in actions if isinstance(action, Kyuushu))
-    who = game.players[player]
-    n_melds = 4 - len(who.melds)
-    base = shanten(counts_of(who.hand), n_melds)
-    best = next(action for action in actions if isinstance(action, Pass))
-    best_distance = base
-    called = game.pending_tile
+def _answer(game: Position, actions: list[Action]) -> Action:
+    hand = [t.uid for t in game.players[game.player].hand]
+    best = next(a for a in actions if a.action_type == ActionType.PASS)
+    distance = calculate_shanten(hand)
     for action in actions:
-        if isinstance(action, Daiminkan) and called is not None:
-            hand = _drop_uids(who.hand, action.uids)
-            distance = shanten(counts_of(hand), n_melds - 1)
-            if distance <= best_distance:
-                best, best_distance = action, distance
-        elif isinstance(action, (Pon, Chi)) and called is not None:
-            forbid = {called.kind} if isinstance(action, Pon) else _chi_forbid_from(game, player, action)
-            hand = _drop_uids(who.hand, action.uids)
-            distance = _best_discard_shanten(hand, n_melds - 1, forbid)
-            if distance < best_distance:
-                best, best_distance = action, distance
+        if action.action_type not in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
+            continue
+        after = calculate_shanten([t for t in hand if t not in action.consume_tiles])
+        if after < distance or (after == distance and action.action_type == ActionType.DAIMINKAN):
+            best, distance = action, after
     return best
 
 
-def _kan_action(game: Game, player: int, actions: list):
-    who = game.players[player]
+def _kan_action(game: Position, actions: list[Action]) -> Action | None:
+    who = game.players[game.player]
     if who.riichi:
         return None
-    n_melds = 4 - len(who.melds)
-    counts = counts_of(who.hand)
-    base = min(
-        shanten(_removed(counts, _kind_of(game, player, action)), n_melds)
-        for action in actions
-        if isinstance(action, Discard) and not action.riichi
-    )
+    hand = [t.uid for t in who.hand]
+    base = calculate_shanten(hand)
     for action in actions:
-        if isinstance(action, Ankan):
-            trial = counts[:]
-            trial[action.kind] -= 4
-            if shanten(trial, n_melds - 1) <= base:
-                return action
-        elif isinstance(action, Kakan):
-            kind = _tile_by_uid(who, action.uid).kind
-            trial = counts[:]
-            trial[kind] -= 1
-            if shanten(trial, n_melds - 1) <= base:
-                return action
+        if action.action_type == ActionType.ANKAN:
+            removed = action.consume_tiles
+        elif action.action_type == ActionType.KAKAN:
+            removed = [action.tile]
+        else:
+            continue
+        if calculate_shanten([t for t in hand if t not in removed]) <= base:
+            return action
     return None
 
 
-def _best_discard_shanten(hand: list[Tile], n_melds: int, forbid: set[int]) -> int:
-    counts = counts_of(hand)
-    best = 99
-    seen = set()
-    for tile in hand:
-        if tile.kind in forbid or tile.kind in seen:
-            continue
-        seen.add(tile.kind)
-        counts[tile.kind] -= 1
-        best = min(best, shanten(counts, n_melds))
-        counts[tile.kind] += 1
-    return best
+def _remaining(game: Position, hand: list[Tile] | None = None) -> list[int]:
+    return [4 - n for n in game.visible_counts(hand)]
 
 
-def _drop_uids(hand: list[Tile], uids: tuple[int, ...]) -> list[Tile]:
-    gone = set(uids)
-    return [tile for tile in hand if tile.uid not in gone]
-
-
-def _chi_forbid_from(game: Game, player: int, action: Chi) -> set[int]:
-    called = game.pending_tile.kind
-    kinds = []
-    for uid in action.uids:
-        kinds.append(_tile_by_uid(game.players[player], uid).kind)
-    low, mid, high = sorted((called, kinds[0], kinds[1]))
-    forbid = {called}
-    if called == low and high % 9 != 8 and high // 9 == (high + 1) // 9:
-        forbid.add(high + 1)
-    if called == high and low % 9 != 0 and low // 9 == (low - 1) // 9:
-        forbid.add(low - 1)
-    return forbid
-
-
-def _remaining(game: Game, viewer: int) -> list[int]:
-    return _remaining_hand(game, viewer, game.players[viewer].hand)
-
-
-def _remaining_hand(game: Game, viewer: int, hand: list[Tile]) -> list[int]:
-    seen = [0] * 34
-    for tile in hand:
-        seen[tile.kind] += 1
-    for seat in game.players:
-        for item in seat.river:
-            seen[item.tile.kind] += 1
-        for meld in seat.melds:
-            for tile in meld.tiles:
-                seen[tile.kind] += 1
-    for index in range(game.n_dora):
-        seen[game.dead[5 + 2 * index].kind] += 1
-    return [4 - seen[index] for index in range(34)]
-
-
-def _without(game: Game, player: int, action: Discard) -> list[Tile]:
+def _without(game: Position, player: int, action: Discard) -> list[Tile]:
     return [tile for tile in game.players[player].hand if tile.uid != action.uid]
 
 
-def _kind_of(game: Game, player: int, action: Discard) -> int:
+def _kind_of(game: Position, player: int, action: Discard) -> int:
     return _tile_by_uid(game.players[player], action.uid).kind
 
 
@@ -805,23 +689,6 @@ def _tile_by_uid(who, uid: int) -> Tile:
         if tile.uid == uid:
             return tile
     raise KeyError(uid)
-
-
-def _removed(counts: list[int], kind: int) -> list[int]:
-    trial = counts[:]
-    trial[kind] -= 1
-    return trial
-
-
-def _melds_left(game: Game, player: int) -> int:
-    return 4 - len(game.players[player].melds)
-
-
-def _meld_kinds(who) -> list[int]:
-    kinds = []
-    for meld in who.melds:
-        kinds.extend(tile.kind for tile in meld.tiles)
-    return kinds
 
 
 FEATURE_SCALE = 10.0

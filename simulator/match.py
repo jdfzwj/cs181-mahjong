@@ -1,175 +1,129 @@
-"""半庄和东风场。
-
-起点 25000，返点也是 25000，没有奥卡。一位必要点数 30000，用来决定南入、西入和止局。
-马点是 +15、+5、−5、−15。同点时座位号小的靠前，起家是 0。
-"""
+"""单局、东风战和半庄共用同一个 RiichiEnv 驱动。"""
 
 from __future__ import annotations
 
-import random
+from dataclasses import dataclass
 
-from .game import (
-    Discard,
-    Game,
-    Kyuushu,
-    Pass,
-    Ron,
-    Tsumo,
-)
+from riichienv import Action, ActionType, GameRule, Observation, RiichiEnv
 
+from .game import Choice, Discard, Position
+
+MODES = {"single": "default", "tonpuu": "4p-red-east", "hanchan": "4p-red-half"}
 UMA = (15, 5, -5, -15)
 
 
-def rank_order(scores: list[int]) -> list[int]:
-    return sorted(range(len(scores)), key=lambda i: (-scores[i], i))
+def _action_order(action: Action) -> tuple:
+    return int(action.action_type), action.tile, action.consume_tiles
+
+
+@dataclass
+class HandResult:
+    kyoku: int
+    honba: int
+    scores: list[int]
+    events: list[dict]
 
 
 class Match:
-    def __init__(self, rng: random.Random | None = None, mode: str = "hanchan"):
-        if mode not in ("hanchan", "tonpuu"):
-            raise ValueError("mode 只能是 hanchan 或 tonpuu")
-        self.rng = rng or random.Random()
+    def __init__(self, mode: str = "hanchan", *, seed: int | None = None, kyoku: int = 0,
+                 honba: int = 0, sticks: int = 0, scores: list[int] | None = None,
+                 wall: list[int] | None = None):
+        if mode not in MODES:
+            raise ValueError(f"未知赛制 {mode}")
+        if wall is not None and sorted(wall) != list(range(136)):
+            raise ValueError("牌山必须是 0 到 135 的排列")
         self.mode = mode
-        self.scores = [25000, 25000, 25000, 25000]
-        self.sticks = 0
-        self.kyoku = 0
-        self.honba = 0
-        self.dealer = 0
-        self.finished = False
-        self.end_reason = ""
-        self.hands = []
+        self.env = RiichiEnv(game_mode=MODES[mode], rule=GameRule.default_mjsoul(), validate_actions=True)
+        self.observations = self.env.reset(
+            seed=seed, wall=wall, oya=kyoku % 4, round_wind=kyoku // 4, honba=honba, kyotaku=sticks, scores=scores,
+        )
+        self.declaration: Observation | None = None
+        self.hands: list[HandResult] = []
+        self._prepare()
 
-    def play_hand(self, policy) -> Game:
-        if self.finished:
-            raise RuntimeError("对局已经结束")
-        game = Game(self.scores, self.sticks, self.kyoku, self.honba, self.dealer, self.rng)
-        policy(game)
-        if not game.finished or game.result is None:
-            raise RuntimeError("这一局没有打完")
-        self.sticks = game.sticks
-        self.hands.append(game.result)
-        self._advance(game)
-        return game
+    @property
+    def scores(self) -> list[int]:
+        return self.env.scores()
 
-    def play(self, policy, limit: int = 80) -> None:
-        played = 0
-        while not self.finished and played < limit:
-            self.play_hand(policy)
-            played += 1
-        if not self.finished:
-            self._finish("超过手数上限")
+    @property
+    def sticks(self) -> int:
+        return self.env.riichi_sticks
+
+    @property
+    def finished(self) -> bool:
+        return self.env.done()
+
+    @property
+    def kyoku(self) -> int:
+        return self.env.round_wind * 4 + self.env.kyoku_idx
+
+    @property
+    def live_count(self) -> int:
+        return len(self.env.wall) - 14
 
     def table_points(self) -> list[float]:
-        order = rank_order(self.scores)
-        points = [0.0] * len(self.scores)
-        for place, player in enumerate(order):
-            points[player] = (self.scores[player] - 25000) / 1000 + UMA[place]
-        return points
+        return [(s - 25000) / 1000 + UMA[r - 1] for s, r in zip(self.scores, self.env.ranks())]
 
-    def _advance(self, game: Game) -> None:
-        if any(score < 0 for score in self.scores):
-            self._finish("击飞")
+    def _prepare(self) -> None:
+        self.positions: dict[int, Position] = {}
+        self._native: dict[int, dict[Choice, Action]] = {}
+        if self.finished:
             return
-        if self._overtime() and any(score >= 30000 for score in self.scores):
-            self._finish("加时有人达到 30000")
-            return
-        renchan = self._is_renchan(game)
-        if renchan and self._all_last() and self._dealer_is_top() and self.scores[self.dealer] >= 30000:
-            self._finish("亲家止局")
-            return
-        if renchan:
-            self.honba += 1
-            return
-        ending = self._ends_on_rotate()
-        if game.result.kind == "win":
-            self.honba = 0
-        else:
-            self.honba += 1
-        if ending:
-            self._finish(ending)
-            return
-        self.kyoku += 1
-        self.dealer = (self.dealer + 1) % 4
+        # 固定并发行动者和等价动作的顺序，避免共享同一个随机策略时改变采样顺序。
+        for seat, obs in sorted(self.observations.items()):
+            options = {}
+            calls = set()
+            for action in sorted(obs.legal_actions(), key=_action_order):
+                if action.action_type == ActionType.RIICHI:
+                    # 让同一套规则给出宣言后可打的牌，试探时不推进真实牌局。
+                    follow = self.env.clone().step({seat: action})[seat]
+                    for discard in sorted(follow.legal_actions(), key=_action_order):
+                        if discard.action_type == ActionType.DISCARD:
+                            options[Discard(discard.tile, True)] = action
+                elif action.action_type == ActionType.DISCARD:
+                    options[Discard(action.tile)] = action
+                elif action.to_mjai() not in calls:
+                    # 同一吃碰组合可能引用不同的普通牌副本，界面和策略只需一个代表。
+                    calls.add(action.to_mjai())
+                    options[action] = action
+            self._native[seat] = options
+            self.positions[seat] = Position.from_observation(obs, self.live_count, list(options))
+        if not self.positions:
+            raise RuntimeError("RiichiEnv 未返回行动者")
 
-    def _is_renchan(self, game: Game) -> bool:
-        result = game.result
-        if result.kind == "abort":
-            return True
-        if result.kind == "win":
-            return any(win.winner == self.dealer for win in result.wins)
-        return result.tenpai[self.dealer]
+    def step(self, choices: dict[int, Choice]) -> HandResult | None:
+        """同一次响应窗口的所有选择一并提交，优先级和多家荣和交给引擎。"""
+        if self.finished or choices.keys() != self.positions.keys():
+            raise ValueError("须为当前所有行动者各提供一个动作")
+        try:
+            actions = {p: self._native[p][a] for p, a in choices.items()}
+        except KeyError as exc:
+            raise ValueError("动作不在当前合法集合中") from exc
+        previous = self.kyoku, self.env.honba
+        self.declaration = None
+        self.observations = self.env.step(actions)
+        for seat, choice in choices.items():
+            if isinstance(choice, Discard) and choice.riichi:
+                self.declaration = self.observations[seat]
+                discard = next(a for a in self.declaration.legal_actions()
+                               if a.action_type == ActionType.DISCARD and a.tile == choice.uid)
+                self.observations = self.env.step({seat: discard})
+        result = None
+        if self.finished or previous != (self.kyoku, self.env.honba):
+            # 半庄模式下引擎可能已发了下一局。只向外提供上一局的结算事件。
+            events = []
+            for event in reversed(self.env.mjai_log):
+                if event["type"] in ("hora", "ryukyoku"):
+                    events.append(event)
+                elif events:
+                    break
+            result = HandResult(*previous, self.scores, events[::-1])
+            self.hands.append(result)
+        self._prepare()
+        return result
 
-    def _overtime(self) -> bool:
-        if self.mode == "tonpuu":
-            return self.kyoku >= 4
-        return self.kyoku >= 8
+    def play(self, agents: list) -> None:
+        from .agent import play_hand
 
-    def _all_last(self) -> bool:
-        if self.mode == "tonpuu":
-            return self.kyoku in (3, 7)
-        return self.kyoku in (7, 11)
-
-    def _dealer_is_top(self) -> bool:
-        return rank_order(self.scores)[0] == self.dealer
-
-    def _ends_on_rotate(self) -> str:
-        top = max(self.scores)
-        if self.mode == "hanchan":
-            if self.kyoku == 11:
-                return "西四局结束"
-            if self.kyoku == 7 and top >= 30000:
-                return "半庄结束"
-            return ""
-        if self.kyoku == 7:
-            return "南四局结束"
-        if self.kyoku == 3 and top >= 30000:
-            return "东风战结束"
-        return ""
-
-    def _finish(self, reason: str) -> None:
-        if self.sticks:
-            self.scores[rank_order(self.scores)[0]] += 1000 * self.sticks
-            self.sticks = 0
-        self.finished = True
-        self.end_reason = reason
-
-
-def random_policy(rng: random.Random | None = None, aggression: float = 0.85):
-    rng = rng or random.Random()
-
-    def play(game: Game) -> None:
-        steps = 0
-        while not game.finished:
-            steps += 1
-            if steps > 500:
-                raise RuntimeError("一局超过 500 步")
-            actors = game.actors()
-            if not actors:
-                raise RuntimeError(f"没有行动者，阶段 {game.phase}")
-            player = actors[0]
-            actions = game.legal_actions(player)
-            if not actions:
-                raise RuntimeError(f"玩家 {player} 没有合法动作")
-            game.act(player, _choose(actions, rng, aggression))
-
-    return play
-
-
-def _choose(actions, rng: random.Random, aggression: float):
-    if any(isinstance(action, Tsumo) for action in actions) and rng.random() < aggression:
-        return next(action for action in actions if isinstance(action, Tsumo))
-    if any(isinstance(action, Ron) for action in actions) and rng.random() < aggression:
-        return next(action for action in actions if isinstance(action, Ron))
-    riichi = [action for action in actions if isinstance(action, Discard) and action.riichi]
-    plain = [action for action in actions if isinstance(action, Discard) and not action.riichi]
-    if riichi and rng.random() < 0.04:
-        return rng.choice(riichi)
-    if plain:
-        return rng.choice(plain)
-    calls = [action for action in actions if not isinstance(action, (Pass, Kyuushu, Ron, Tsumo))]
-    if calls and rng.random() < 0.05:
-        return rng.choice(calls)
-    passes = [action for action in actions if isinstance(action, Pass)]
-    if passes:
-        return passes[0]
-    return rng.choice(actions)
+        while not self.finished:
+            play_hand(self, agents)

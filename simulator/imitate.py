@@ -89,8 +89,6 @@ def _rows(decision) -> tuple[torch.Tensor, int] | None:
     if decision.shown not in actions or len(actions) < 2:
         return None
     context = decision.table.context
-    opened = int(round(sum(context[119:153]) / 3.0))
-    left = max(1, 4 - min(4, opened))
     seats = [value for seat in decision.table.seats for value in seat]
     rows = []
     label = 0
@@ -99,7 +97,7 @@ def _rows(decision) -> tuple[torch.Tensor, int] | None:
         kind = [0.0] * 34
         kind[cand.kind] = 1.0
         counts = [int(value) for value in cand.hand]
-        distance = float(shanten(counts, left))
+        distance = float(shanten(counts))
         rows.append(seats + list(context) + list(cand.hand) + kind + [cand.aka, cand.declare, distance])
         if action == decision.shown:
             label = index

@@ -1,224 +1,162 @@
-"""本地牌桌。自家手动出牌，另外三家用两层网络。"""
+"""本地半庄牌桌。人类坐 0 号位，默认对手为 Greedy。"""
 
 from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-
-from simulator.agent import (  # noqa: E402
-    Ankan,
-    JudgmentNet,
-    Chi,
-    Daiminkan,
-    Discard,
-    Kakan,
-    Kyuushu,
-    Pass,
-    Pon,
-    Ron,
-    TurnView,
-    Tsumo,
-    _answer,
-    _kan_action,
-)
-from simulator.game import Game  # noqa: E402
-from simulator.match import Match  # noqa: E402
+from riichienv import ActionType, MjaiReplay
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+from simulator.agent import Greedy, choose_action
+from simulator.game import Discard, Position, River
+from simulator.match import Match
+from simulator.tiles import Tile
+
 HUMAN = 0
 LOCK = threading.Lock()
 WINDS = "东南西北"
-AI = JudgmentNet()
 
 
 class Table:
-    def __init__(self) -> None:
-        self.match = Match()
-        self.game = Game(
-            self.match.scores,
-            self.match.sticks,
-            self.match.kyoku,
-            self.match.honba,
-            self.match.dealer,
-            self.match.rng,
-        )
-        self.advanced = False
+    def __init__(self, seed=None, ai=None):
+        self.ai = ai or Greedy()
+        self.restart(seed)
+
+    def restart(self, seed=None):
+        self.match = Match(seed=seed)
+        self.result = None
         self._run_others()
 
-    def restart(self) -> None:
-        self.match = Match()
-        self._open()
-
-    def next_hand(self) -> None:
-        self._settle()
+    def next_hand(self):
+        if self.result is None:
+            raise ValueError("本局尚未结束")
         if self.match.finished:
             self.restart()
             return
-        self._open()
-
-    def _open(self) -> None:
-        self.game = Game(
-            self.match.scores,
-            self.match.sticks,
-            self.match.kyoku,
-            self.match.honba,
-            self.match.dealer,
-            self.match.rng,
-        )
-        self.advanced = False
+        # 引擎已完成换局，此处只解除界面的结算暂停。
+        self.result = None
         self._run_others()
 
-    def _settle(self) -> None:
-        if self.advanced or not self.game.finished or self.game.result is None:
-            return
-        self.match.sticks = self.game.sticks
-        self.match.hands.append(self.game.result)
-        self.match._advance(self.game)
-        self.advanced = True
-
-    def act(self, index: int) -> None:
-        if self.game.finished or HUMAN not in self.game.actors():
+    def act(self, index: int):
+        if self.result is not None or HUMAN not in self.match.positions:
             raise ValueError("现在不是你的回合")
-        actions = self.game.legal_actions(HUMAN)
-        if index < 0 or index >= len(actions):
+        actions = self.match.positions[HUMAN].actions
+        if not 0 <= index < len(actions):
             raise ValueError("没有这个动作")
-        self.game.act(HUMAN, actions[index])
-        self._run_others()
+        self._run_others(actions[index])
 
-    def _run_others(self) -> None:
-        for _ in range(80):
-            if self.game.finished or HUMAN in self.game.actors():
-                break
-            actors = self.game.actors()
-            if not actors:
-                break
-            player = actors[0]
-            actions = self.game.legal_actions(player)
-            if not actions:
-                break
-            self.game.act(player, _ai_action(self.game, player, actions))
-        self._settle()
-
-
-def _ai_action(game: Game, player: int, actions: list):
-    if game.phase != "turn":
-        return _answer(game, player, actions)
-    if any(isinstance(action, Tsumo) for action in actions):
-        return next(action for action in actions if isinstance(action, Tsumo))
-    if any(isinstance(action, Kyuushu) for action in actions):
-        return next(action for action in actions if isinstance(action, Kyuushu))
-    kan = _kan_action(game, player, actions)
-    if kan is not None:
-        return kan
-    discards = [action for action in actions if isinstance(action, Discard)]
-    return AI.choose(TurnView(game, player, discards))
-
-
-def _face(kind: int, aka: bool = False) -> str:
-    if kind >= 27:
-        return "东南西北白发中"[kind - 27]
-    text = "一二三四五六七八九"[kind % 9] + "万筒索"[kind // 9]
-    return "赤" + text if aka else text
+    def _run_others(self, human=None):
+        match = self.match
+        while True:
+            self.game = match.positions.get(HUMAN)
+            if self.game is None:
+                self.game = Position.from_observation(match.env.get_observation(HUMAN), match.live_count, [])
+            self.furiten = match.env.missed_agari_doujun[HUMAN]
+            self.current = match.env.current_player
+            if HUMAN in match.positions and human is None:
+                return
+            choices = {
+                seat: human if seat == HUMAN else choose_action(position, self.ai)
+                for seat, position in match.positions.items()
+            }
+            result = match.step(choices)
+            human = None
+            if result is not None:
+                self.game.scores = result.scores
+                self.game.sticks = match.sticks
+                self.game.pending_tile = None
+                for seat, action in choices.items():
+                    if isinstance(action, Discard):
+                        who = self.game.players[seat]
+                        who.river.append(River(Tile(action.uid), action.riichi))
+                        who.hand = [t for t in who.hand if t.uid != action.uid]
+                        self.game.draw = None
+                self.result = _settlement(match, result)
+                return
 
 
-def _tile(tile) -> dict:
-    return {"kind": tile.kind, "aka": tile.aka, "uid": tile.uid, "name": _face(tile.kind, tile.aka)}
+def _settlement(match, result):
+    wins = [event for event in result.events if event["type"] == "hora"]
+    if not wins:
+        reason = next((e.get("reason") for e in result.events if e["type"] == "ryukyoku"), None)
+        return {"kind": "draw", "reason": "荒牌流局" if reason == "exhaustive_draw" else reason, "wins": []}
+
+    # 跨局后 win_results 已被清空。只回放刚结束的一局取得番符和役，点数直接取引擎结算。
+    log = match.env.mjai_log
+    end = max(i for i, event in enumerate(log) if event["type"] == "end_kyoku")
+    start = max(i for i in range(end) if log[i]["type"] == "start_kyoku")
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as stream:
+        for event in [{"type": "start_game"}, *log[start:end + 1], {"type": "end_game"}]:
+            print(json.dumps(event), file=stream)
+        stream.flush()
+        hand = next(MjaiReplay.from_jsonl(stream.name, "mjsoul").take_kyokus())
+        scores = {ctx.seat: ctx.actual for ctx in hand.take_win_result_contexts()}
+    rows = []
+    for event in wins:
+        seat = event["actor"]
+        score = scores[seat]
+        rows.append({
+            "winner": seat, "loser": None if event.get("tsumo") else event["target"],
+            "received": event["deltas"][seat], "han": score.han, "fu": score.fu,
+            "yaku": [y.name for y in score.yaku_list()],
+        })
+    return {"kind": "win", "reason": "", "wins": rows}
 
 
-def _action(index: int, action, game: Game) -> dict:
+def _tile(tile):
+    return {"kind": tile.kind, "aka": tile.aka, "uid": tile.uid}
+
+
+LABELS = {
+    ActionType.CHI: "吃", ActionType.PON: "碰", ActionType.DAIMINKAN: "大明杠",
+    ActionType.ANKAN: "暗杠", ActionType.KAKAN: "加杠", ActionType.RON: "荣和",
+    ActionType.TSUMO: "自摸", ActionType.KYUSHU_KYUHAI: "九种九牌", ActionType.PASS: "跳过",
+}
+
+
+def _action(index, action):
     if isinstance(action, Discard):
         return {"index": index, "op": "discard", "uid": action.uid, "riichi": action.riichi}
-    if isinstance(action, (Pon, Chi, Daiminkan)):
-        names = []
-        hand = game.players[HUMAN].hand
-        for uid in action.uids:
-            tile = next(item for item in hand if item.uid == uid)
-            names.append(_face(tile.kind, tile.aka))
-        label = {"Pon": "碰", "Chi": "吃", "Daiminkan": "大明杠"}[type(action).__name__]
-        return {"index": index, "op": type(action).__name__.lower(), "label": label + " " + " ".join(names), "uids": list(action.uids)}
-    if isinstance(action, Ankan):
-        return {"index": index, "op": "ankan", "label": f"暗杠 {_face(action.kind)}"}
-    if isinstance(action, Kakan):
-        return {"index": index, "op": "kakan", "label": "加杠", "uid": action.uid}
-    labels = {Tsumo: "自摸", Ron: "荣和", Kyuushu: "九种九牌", Pass: "跳过"}
-    return {"index": index, "op": type(action).__name__.lower(), "label": labels[type(action)]}
+    label = LABELS[action.action_type]
+    for uid in action.consume_tiles:
+        tile = Tile(uid)
+        kind = tile.kind
+        name = "东南西北白发中"[kind - 27] if kind >= 27 else "一二三四五六七八九"[kind % 9] + "万筒索"[kind // 9]
+        label += " " + ("赤" if tile.aka else "") + name
+    return {"index": index, "op": str(action.action_type).split(".")[-1].lower(), "label": label}
 
 
 def _state(table: Table) -> dict:
     game = table.game
     seats = []
     for seat, who in enumerate(game.players):
-        open_hand = seat == HUMAN
-        seats.append(
-            {
-                "seat": seat,
-                "score": game.scores[seat],
-                "dealer": seat == game.dealer,
-                "riichi": who.riichi,
-                "furiten": who.riichi_furiten or who.temp_furiten,
-                "hand": [_tile(tile) for tile in who.hand] if open_hand else [],
-                "hand_count": len(who.hand),
-                "river": [
-                    {**_tile(item.tile), "riichi": item.riichi, "called": item.called} for item in who.river
-                ],
-                "melds": [
-                    {"kind": meld.kind, "tiles": [_tile(tile) for tile in meld.tiles]} for meld in who.melds
-                ],
-            }
-        )
-    indicators = []
-    for index in range(game.n_dora):
-        tile = game.dead[5 + 2 * index]
-        if tile is not None:
-            indicators.append(_tile(tile))
-    legal = []
-    yours = not game.finished and HUMAN in game.actors()
-    if yours:
-        for index, action in enumerate(game.legal_actions(HUMAN)):
-            legal.append(_action(index, action, game))
-    result = None
-    if game.result is not None:
-        result = {
-            "kind": game.result.kind,
-            "reason": game.result.reason,
-            "wins": [
-                {
-                    "winner": win.winner,
-                    "loser": win.loser,
-                    "received": win.received,
-                    "han": win.score.han,
-                    "fu": win.score.fu,
-                    "yaku": [f"{name} {han}" for name, han in win.score.yaku],
-                }
-                for win in game.result.wins
-            ],
-            "tenpai": game.result.tenpai,
-        }
-    wind = WINDS[game.kyoku // 4 % 4]
+        seats.append({
+            "seat": seat, "score": game.scores[seat], "dealer": seat == game.dealer,
+            "riichi": who.riichi, "furiten": seat == HUMAN and table.furiten,
+            "hand": [_tile(t) for t in who.hand] if seat == HUMAN else [],
+            "hand_count": len(who.hand) if seat == HUMAN else 13 - 3 * len(who.melds),
+            "river": [{**_tile(r.tile), "riichi": r.riichi, "called": r.called} for r in who.river],
+            "melds": [{"kind": m.kind, "tiles": [_tile(t) for t in m.tiles]} for m in who.melds],
+        })
+    yours = table.result is None
     return {
-        "you": HUMAN,
-        "kyoku": f"{wind}{game.kyoku % 4 + 1}局",
-        "honba": game.honba,
-        "sticks": game.sticks,
-        "wall": len(game.live),
-        "phase": game.phase,
-        "current": game.current,
-        "finished": game.finished or table.match.finished,
-        "match_over": table.match.finished,
-        "end_reason": table.match.end_reason,
-        "dora": indicators,
-        "pending": _tile(game.pending_tile) if game.pending_tile is not None else None,
-        "last_draw": game.last_draw.uid if game.last_draw is not None and game.current == HUMAN else None,
-        "seats": seats,
-        "legal": legal,
-        "yours": yours,
-        "result": result,
+        "you": HUMAN, "kyoku": f"{WINDS[game.kyoku // 4]}{game.kyoku % 4 + 1}局",
+        "honba": game.honba, "sticks": game.sticks, "wall": game.live_count,
+        "phase": "turn" if game.discards else "response", "current": table.current,
+        "finished": not yours, "match_over": table.match.finished,
+        "end_reason": "半庄结束" if table.match.finished else "",
+        "dora": [_tile(t) for t in game.indicators],
+        "pending": _tile(game.pending_tile) if game.pending_tile else None,
+        "last_draw": game.draw, "seats": seats,
+        "legal": [_action(i, a) for i, a in enumerate(game.actions)] if yours else [],
+        "yours": yours, "result": table.result,
     }
 
 

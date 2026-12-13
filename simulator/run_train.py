@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import random
 import time
 from pathlib import Path
 
 from .agent import JudgmentNet, LinearQ, TurnView, play_hand, train
 from .features import DIM, START
-from .game import Discard, Game
+from .game import Discard, Position
+from .match import Match
 from .hocche import CASES, pose
 
 EPISODES = 500
@@ -19,12 +19,12 @@ EVAL_HANDS = 24
 OUT = Path(__file__).with_name("linear_weights.json")
 
 
-def _view(game: Game) -> TurnView:
-    actions = [action for action in game.legal_actions(0) if isinstance(action, Discard)]
+def _view(game: Position) -> TurnView:
+    actions = game.discards
     return TurnView(game, 0, actions)
 
 
-def _label(game: Game, action: Discard) -> tuple[str, bool]:
+def _label(game: Position, action: Discard) -> tuple[str, bool]:
     tile = next(tile for tile in game.players[0].hand if tile.uid == action.uid)
     return tile.name(), action.riichi
 
@@ -55,7 +55,7 @@ def _mean_score(agent, hands: int, seed: int) -> float:
         seat = index % 4
         agents = [teacher, teacher, teacher, teacher]
         agents[seat] = agent
-        game = Game(kyoku=index % 8, honba=index % 3, dealer=index % 4, rng=random.Random(seed + index))
+        game = Match("single", kyoku=index % 8, honba=index % 3, seed=seed + index)
         play_hand(game, agents)
         total += game.scores[seat]
     return total / hands
@@ -64,8 +64,8 @@ def _mean_score(agent, hands: int, seed: int) -> float:
 def _agree(agent) -> tuple[int, int]:
     teacher = JudgmentNet()
     same = 0
-    for group, title, hand, rivers, riichi, dora, scores, kyoku in CASES:
-        game = pose(hand, rivers, riichi, dora, scores, kyoku)
+    for row in CASES:
+        game = pose(*row[2:])
         view = _view(game)
         left = _label(game, agent.choose(view))
         right = _label(game, teacher.choose(view))

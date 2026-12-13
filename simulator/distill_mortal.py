@@ -6,12 +6,11 @@
 
 from __future__ import annotations
 
-import random
 import time
 from pathlib import Path
 
 from .agent import JudgmentNet, play_hand
-from .game import Game
+from .match import Match
 from .teacher import MortalTeacher
 
 TRAIN_HANDS = 24
@@ -23,12 +22,7 @@ OUT = Path(__file__).with_name("student_init.pt")
 
 def _hands(student: JudgmentNet, teacher: MortalTeacher, hands: int, seed: int, tally: list[int] | None) -> None:
     for index in range(hands):
-        game = Game(
-            kyoku=index % 8,
-            honba=0,
-            dealer=index % 4,
-            rng=random.Random(seed + index),
-        )
+        game = Match("single", kyoku=index % 8, seed=seed + index)
         play_hand(game, [student, student, student, student], teacher=teacher, tally=tally)
         kept = sum(game.scores) + 1000 * game.sticks
         print(f"{index + 1}/{hands} 点数合计 {kept}", flush=True)

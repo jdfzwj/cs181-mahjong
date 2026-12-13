@@ -13,7 +13,7 @@ from pathlib import Path
 import torch
 from torch import nn
 
-from .game import Discard, Game
+from .game import Discard, Position
 from .tiles import next_dora
 
 SHAPES = ("ryanmen", "kanchan", "penchan", "shanpon", "tanki")
@@ -161,12 +161,12 @@ class JudgmentNet(nn.Module):
         return loss
 
 
-def public_table(game: Game, player: int) -> TableView:
+def public_table(game: Position, player: int) -> TableView:
     seats = tuple(_seat_row(game, (player + offset) % 4) for offset in (1, 2, 3))
     return TableView(seats, tuple(_context_row(game, player)))
 
 
-def _seat_row(game: Game, seat: int) -> tuple[float, ...]:
+def _seat_row(game: Position, seat: int) -> tuple[float, ...]:
     who = game.players[seat]
     river = _count(item.tile.kind for item in who.river)
     melds = _count(tile.kind for meld in who.melds for tile in meld.tiles)
@@ -174,13 +174,10 @@ def _seat_row(game: Game, seat: int) -> tuple[float, ...]:
     return tuple(river + melds + list(flags))
 
 
-def _context_row(game: Game, player: int) -> list[float]:
+def _context_row(game: Position, player: int) -> list[float]:
     indicators = [0.0] * 34
     dora = [0.0] * 34
-    for index in range(game.n_dora):
-        marker = game.dead[5 + 2 * index]
-        if marker is None:
-            continue
+    for marker in game.indicators:
         indicators[marker.kind] += 1.0
         dora[next_dora(marker.kind)] += 1.0
     who = game.players[player]
@@ -195,7 +192,7 @@ def _context_row(game: Game, player: int) -> list[float]:
         indicators
         + dora
         + scores
-        + [float(game.kyoku), float(game.honba), float(game.sticks), float(len(game.live))]
+        + [float(game.kyoku), float(game.honba), float(game.sticks), float(game.live_count)]
         + [1.0 if player == game.dealer else 0.0]
         + seat
         + wind

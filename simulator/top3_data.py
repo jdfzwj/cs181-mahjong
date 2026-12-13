@@ -13,7 +13,7 @@ os.environ["MKL_NUM_THREADS"] = "1"
 
 import numpy as np
 
-from .fast_shanten import distance, ukeire
+from .shanten import improving_tiles, shanten
 from .tenhou import RED, read_match
 from .train_logs import _log
 
@@ -26,16 +26,11 @@ GENBUTSU = BASE + 1
 TSUMO = BASE + 2
 
 
-def _slots(decision) -> int:
-    opened = int(round(sum(decision.table.context[119:153]) / 3.0))
-    return max(1, 4 - min(4, opened))
-
-
-def _marks(decision, kind: int) -> tuple[float, float, float]:
+def _marks(table, kind: int) -> tuple[float, float, float]:
     genbutsu = 0.0
     suji = 0.0
     riichi = 0.0
-    for seat in decision.table.seats:
+    for seat in table.seats:
         if seat[68] <= 0:
             continue
         riichi += 1.0
@@ -57,21 +52,23 @@ def _rows(decision) -> tuple[np.ndarray, int] | None:
     actions = decision.view.actions
     if decision.shown not in actions or len(actions) < 2:
         return None
-    context = decision.table.context
-    slots = _slots(decision)
-    seen = decision.view.visible
+    return candidate_rows(decision.view, decision.table, decision.view.visible, decision.view.draw), actions.index(decision.shown)
+
+
+def candidate_rows(view, table, seen, drawn) -> np.ndarray:
+    """训练牌谱和在线决策使用同一组候选特征。"""
+    context = table.context
+    remaining = [4 - int(n) for n in seen]
     dora = context[34:68]
-    drawn = decision.view.draw
-    seats = [value for seat in decision.table.seats for value in seat]
+    seats = [value for seat in table.seats for value in seat]
     rows = []
-    label = 0
-    for index, action in enumerate(actions):
-        cand = decision.view.candidate(action)
+    for action in view.actions:
+        cand = view.candidate(action)
         counts = [int(value) for value in cand.hand]
         kind = cand.kind
-        dist = float(distance(counts, slots))
-        accept = ukeire(counts, slots, seen) / 10.0
-        genbutsu, suji, riichi = _marks(decision, kind)
+        dist = float(shanten(counts))
+        accept = sum(improving_tiles(counts, remaining)) / 10.0
+        genbutsu, suji, riichi = _marks(table, kind)
         tsumo = 0.0
         if drawn is not None and kind == drawn // 4 and (cand.aka > 0) == (drawn in RED):
             tsumo = 1.0
@@ -87,9 +84,7 @@ def _rows(decision) -> tuple[np.ndarray, int] | None:
             + one
             + [cand.aka, cand.declare, dist, accept, genbutsu, tsumo, suji, kept / 3.0, float(dora[kind]), seen[kind] / 4.0, terminal, honor, riichi / 3.0]
         )
-        if action == decision.shown:
-            label = index
-    return np.asarray(rows, dtype=np.float32), label
+    return np.asarray(rows, dtype=np.float32)
 
 
 def pack_log(log_id: str) -> tuple[list[tuple[np.ndarray, int]], int]:

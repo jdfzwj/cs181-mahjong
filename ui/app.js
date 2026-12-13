@@ -116,15 +116,13 @@ function seatView(state, offset) {
     const tiles = seat.hand.slice().sort((a, b) => a.kind - b.kind || Number(a.aka) - Number(b.aka) || a.uid - b.uid);
     const draw = tiles.find((tile) => tile.uid === state.last_draw);
     const rest = draw ? tiles.filter((tile) => tile !== draw) : tiles;
-    const byUid = new Map(seat.hand.map((tile) => [tile.uid, tile]));
-    const keyOf = (tile) => tile.kind + (tile.aka ? "*" : "");
-    const keys = (riichi) => new Set(state.legal.filter((item) => item.op === "discard" && item.riichi === riichi && byUid.has(item.uid)).map((item) => keyOf(byUid.get(item.uid))));
-    const legalKey = keys(riichiArmed);
-    const plainKey = keys(false);
+    const allowedIds = new Set(state.legal
+      .filter((item) => item.op === "discard" && item.riichi === riichiArmed)
+      .map((item) => item.uid));
     for (const tile of rest.concat(draw ? [draw] : [])) {
       const el = tileEl(tile, false, true);
       if (tile === draw) el.classList.add("gap");
-      const allowed = (riichiArmed ? legalKey : plainKey).has(keyOf(tile));
+      const allowed = allowedIds.has(tile.uid);
       if (!allowed || !state.yours || state.phase !== "turn") el.classList.add("dim");
       else el.addEventListener("click", () => playDiscard(state, tile.uid));
       hand.appendChild(el);
@@ -147,13 +145,7 @@ function seatView(state, offset) {
 
 function playDiscard(state, uid) {
   const wanted = riichiArmed;
-  const hand = state.seats[state.you].hand;
-  const tile = hand.find((item) => item.uid === uid);
-  const same = (item) => {
-    const other = hand.find((piece) => piece.uid === item.uid);
-    return other && tile && other.kind === tile.kind && other.aka === tile.aka;
-  };
-  const action = state.legal.find((item) => item.op === "discard" && item.riichi === wanted && (item.uid === uid || same(item)));
+  const action = state.legal.find((item) => item.op === "discard" && item.riichi === wanted && item.uid === uid);
   if (!action) return;
   riichiArmed = false;
   send("/api/act", { index: action.index });
@@ -204,7 +196,7 @@ function render(state) {
   }
   const again = document.createElement("button");
   again.className = "ghost";
-  again.textContent = state.finished ? "下一局" : "重开";
+  again.textContent = state.match_over ? "新的半庄" : state.finished ? "下一局" : "重开";
   again.addEventListener("click", () => send(state.finished ? "/api/next" : "/api/new", {}));
   buttons.appendChild(again);
   center.appendChild(buttons);
@@ -260,6 +252,7 @@ async function send(url, body) {
     alert(state.error || "出牌没有成功");
     return;
   }
+  riichiArmed = false;
   render(state);
 }
 
