@@ -6,15 +6,14 @@ import json
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from riichienv import Conditions, GameRule, HandEvaluator, RiichiEnv, calculate_shanten
+from riichienv import GameRule, RiichiEnv
 from riichienv.convert import tid_to_mjai
 
-from decision.encoding import SHAPES, DiscardView, TableView, public_table
-from decision.hand import decompositions, is_chiitoitsu, is_kokushi
+from models.encoding import EncodedTurn, TableView
 from simulator.position import Discard, Position, replay_discards
-from simulator.tiles import RED, Tile, counts_of
 
-POINT_UNIT = 1000.0
+from .labels import EMPTY_TARGET, threat_target
+
 DRAW = "TUVW"
 DISCARD = "DEFG"
 
@@ -25,39 +24,13 @@ class ParseError(Exception):
 
 @dataclass
 class Decision:
-    table: TableView
+    view: EncodedTurn
+    shown: Discard
     target: tuple[tuple[float, ...], ...]
-    view: "LogView"
-    shown: Discard | None
 
-
-class LogView:
-    def __init__(self, table: TableView, actions: list[Discard], hand: list[int]):
-        self.actions = actions
-        self._table = table
-        self._hand = hand
-        self.visible = None
-        self._cache: dict[tuple, DiscardView] = {}
-
-    def kind(self, action: Discard) -> int:
-        return action.uid // 4
-
-    def candidate(self, action: Discard) -> DiscardView:
-        aka = action.uid in RED
-        key = (self.kind(action), aka, action.riichi)
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached
-        counts = [0.0] * 34
-        removed = False
-        for tid in self._hand:
-            if not removed and tid // 4 == key[0] and (tid in RED) == aka:
-                removed = True
-                continue
-            counts[tid // 4] += 1.0
-        cached = DiscardView(self._table, tuple(counts), key[0], 1.0 if aka else 0.0, 1.0 if action.riichi else 0.0, action.uid)
-        self._cache[key] = cached
-        return cached
+    @property
+    def table(self) -> TableView:
+        return self.view.table
 
 
 def suitable(type_code: int) -> bool:
@@ -233,15 +206,13 @@ def _replay(events, labels: bool) -> list[Decision]:
             obs = env.get_observation(actor)
             actions = replay_discards(obs)
             game = Position.from_observation(obs, len(env.wall) - 14, actions)
-            view = LogView(public_table(game, actor), actions, obs.hand)
-            view.visible = game.visible_counts()
-            view.draw = obs.drawn_tile
+            view = EncodedTurn(game, actions)
             shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
                           and a.riichi == (pending is not None)), None)
             if shown is None:
                 raise ParseError("牌谱弃牌不在合法候选中")
-            target = threat_target(game, env.hands, double) if labels else ((0.0,) * 8,) * 3
-            out.append(Decision(view._table, target, view, shown))
+            target = threat_target(game, env.hands, double) if labels else EMPTY_TARGET
+            out.append(Decision(view, shown, target))
             if pending:
                 if not env.discards[actor] and not any(env.melds):
                     double.add(actor)
@@ -251,62 +222,3 @@ def _replay(events, labels: bool) -> list[Decision]:
     if pending:
         raise ParseError("缺少立直宣言牌")
     return out
-
-
-def threat_target(game: Position, hands: list[list[int]], double=()) -> tuple[tuple[float, ...], ...]:
-    return tuple(
-        _threat(game, seat, hands[seat], seat in double)
-        for seat in ((game.player + i) % 4 for i in (1, 2, 3))
-    )
-
-
-def _threat(game: Position, seat: int, hand: list[int], double: bool) -> tuple[float, ...]:
-    distance = calculate_shanten(hand)
-    zeros = (float(distance),) + (0.0,) * 7
-    if distance != 0:
-        return zeros
-    who = game.players[seat]
-    melds = [m.native for m in who.melds]
-    tiles = [Tile(t) for t in hand]
-    locked = game.visible_counts(tiles)
-    alive = [k for k in HandEvaluator(hand, melds).get_waits() if locked[k] < 4]
-    counts = counts_of(tiles)
-    bits = [0.0] * len(SHAPES)
-    best = 0
-    for kind in alive:
-        for shape in _shapes(counts, 4 - len(melds), kind):
-            bits[SHAPES.index(shape)] = 1.0
-        win = kind * 4 + 1
-        result = HandEvaluator(hand + [win], melds).calc(
-            win, [t.uid for t in game.indicators],
-            Conditions(player_wind=(seat - game.dealer) % 4, round_wind=game.kyoku // 4,
-                       riichi=who.riichi, double_riichi=double),
-        )
-        if result.is_win:
-            best = max(best, result.ron_agari)
-    return (0.0, *bits, float(len(alive)), best / POINT_UNIT)
-
-
-def _shapes(counts: list[int], n_melds: int, kind: int) -> set[str]:
-    trial = list(counts)
-    trial[kind] += 1
-    key = tuple(trial)
-    found = set()
-    if n_melds == 4 and (is_chiitoitsu(key) or is_kokushi(key)):
-        found.add("tanki")
-    for pair, melds in decompositions(key, n_melds):
-        if pair == kind:
-            found.add("tanki")
-        for meld in melds:
-            if meld[0] == "p" and meld[1] == kind:
-                found.add("shanpon")
-            if meld[0] != "c" or kind not in (meld[1], meld[1] + 1, meld[1] + 2):
-                continue
-            offset = kind - meld[1]
-            if offset == 1:
-                found.add("kanchan")
-            elif offset == 0:
-                found.add("penchan" if meld[1] % 9 == 6 else "ryanmen")
-            else:
-                found.add("penchan" if meld[1] % 9 == 0 else "ryanmen")
-    return found

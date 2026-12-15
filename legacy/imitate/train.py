@@ -11,11 +11,11 @@ import time
 
 import torch
 
-from decision.models.imitate import FEAT, Imitate, candidate_rows
 from replay.houou import TRAIN_MATCHES, VAL_MATCHES, select_games
 from replay.tenhou import read_mjai
+from training.paths import CHECKPOINTS_DIR
 
-from .paths import CHECKPOINTS_DIR
+from .model import FEAT, Imitate, candidate_rows
 
 OUT = CHECKPOINTS_DIR / "imitate.pt"
 EXTRA = 160
@@ -25,7 +25,7 @@ def _rows(decision) -> tuple[torch.Tensor, int] | None:
     actions = decision.view.actions
     if decision.shown not in actions or len(actions) < 2:
         return None
-    return candidate_rows(decision.view, decision.table), actions.index(decision.shown)
+    return candidate_rows(decision.view), actions.index(decision.shown)
 
 
 def _pack(decisions) -> list[tuple[torch.Tensor, int]]:

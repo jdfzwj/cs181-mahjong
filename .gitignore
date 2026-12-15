@@ -19,6 +19,6 @@ __pycache__/
 *.log
 
 # Mortal 发布包
-!/teacher/Mortal-S42/weights/s42-inference.pth
-/teacher/Mortal-S42/runtime/target/
-/teacher/Mortal-S42/.cache/
+!/Mortal/Mortal-S42/weights/s42-inference.pth
+/Mortal/Mortal-S42/runtime/target/
+/Mortal/Mortal-S42/.cache/

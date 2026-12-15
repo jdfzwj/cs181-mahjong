@@ -6,12 +6,13 @@ import json
 import random
 import time
 
-from decision import Greedy, LinearQ, TurnView
-from decision.features import DIM, START
+from decision import Greedy, TurnView
 from evaluation.hocche import CASES, pose
 from simulator import Discard, Match, Policy, Position
+from training.paths import CHECKPOINTS_DIR
 
-from .paths import CHECKPOINTS_DIR
+from .features import DIM, START
+from .model import LinearQ
 
 EPISODES = 500
 TRAIN_SEED = 20261001
@@ -35,11 +36,6 @@ def train(episodes: int, opponent: Policy, seed: int = 20261001) -> LinearQ:
     learner.training = False
     learner.epsilon = 0.0
     return learner
-
-
-def _view(game: Position) -> TurnView:
-    actions = game.discards
-    return TurnView(game, 0, actions)
 
 
 def _label(game: Position, action: Discard) -> tuple[str, bool]:
@@ -84,7 +80,7 @@ def _agree(agent) -> tuple[int, int]:
     same = 0
     for row in CASES:
         game = pose(*row[2:])
-        view = _view(game)
+        view = TurnView.from_position(game)
         left = _label(game, agent.choose(view))
         right = _label(game, opponent.choose(view))
         same += left == right

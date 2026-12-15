@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from simulator.tiles import TERMINALS_HONORS
+from riichi.tiles import TERMINALS_HONORS
 
 
 def _as_tuple(counts) -> tuple[int, ...]:

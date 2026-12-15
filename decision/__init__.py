@@ -1,6 +1,7 @@
-"""根据单家可见信息选择行动。学习型模型按需从 decision.models 导入。"""
+"""只依赖单家可见信息的实时策略。"""
 
-from .agent import DiscardPolicy, Expectimax, Greedy, LinearQ, RandomPolicy
-from .turn import TurnView
+from .agent import Expectimax, PostRiichi
+from .baseline import DiscardPolicy, Greedy, RandomPolicy
+from .state import TurnView
 
-__all__ = ["DiscardPolicy", "Expectimax", "Greedy", "LinearQ", "RandomPolicy", "TurnView"]
+__all__ = ["DiscardPolicy", "Expectimax", "Greedy", "PostRiichi", "RandomPolicy", "TurnView"]

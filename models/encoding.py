@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from simulator import Position
-from simulator.tiles import next_dora
-
-SHAPES = ("ryanmen", "kanchan", "penchan", "shanpon", "tanki")
+from riichi.tiles import RED, counts_of, next_dora
+from simulator import Discard, Position
 
 
 @dataclass(frozen=True)
@@ -26,7 +24,29 @@ class DiscardView:
     uid: int
 
 
-def public_table(game: Position, player: int) -> TableView:
+class EncodedTurn:
+    """在线推理和离线回放从相同的单家观测生成模型输入。"""
+
+    def __init__(self, game: Position, actions: list[Discard]):
+        self.actions = actions
+        self.table = public_table(game)
+        self.visible = game.visible_counts()
+        self.draw = game.draw
+        self._counts = counts_of(game.players[game.player].hand)
+
+    def candidate(self, action: Discard) -> DiscardView:
+        # MJAI 中同种普通牌可能共用编号。无论有几张副本，只减一张。
+        kind = action.uid // 4
+        hand = self._counts.copy()
+        hand[kind] -= 1
+        return DiscardView(
+            self.table, tuple(map(float, hand)), kind,
+            float(action.uid in RED), float(action.riichi), action.uid,
+        )
+
+
+def public_table(game: Position) -> TableView:
+    player = game.player
     seats = tuple(_seat_row(game, (player + offset) % 4) for offset in (1, 2, 3))
     return TableView(seats, tuple(_context_row(game, player)))
 

@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from simulator.tiles import is_terminal_or_honor
+from riichi.tiles import is_terminal_or_honor
+from simulator import Position
 
 RYANMEN = tuple((suit * 9 + low, suit * 9 + low + 3) for suit in range(3) for low in range(6))
 
@@ -69,12 +70,11 @@ def rate_tables(furiten: set[int], remaining: list[int]) -> tuple[list[float], l
     return ryanmen, other
 
 
-def wait_rate(kind: int, furiten: set[int], remaining: list[int], ryanmen: bool) -> float:
-    """听这种形状时，听这张牌的概率。"""
-    ryanmen_rate, other_rate = rate_tables(furiten, remaining)
-    return ryanmen_rate[kind] if ryanmen else other_rate[kind]
-
-
-def deal_in_prob(belief: SeatBelief, kind: int, furiten: set[int], remaining: list[int]) -> float:
-    ryanmen_rate, other_rate = rate_tables(furiten, remaining)
-    return belief.prob[1] * ryanmen_rate[kind] + belief.prob[2] * other_rate[kind]
+def infer_beliefs(game: Position) -> list[SeatBelief]:
+    seats = [SeatBelief() for _ in range(4)]
+    for seat, belief in enumerate(seats):
+        for item in game.players[seat].river:
+            belief.see_discard(item.tile.kind)
+        if game.players[seat].riichi:
+            belief.see_riichi()
+    return seats

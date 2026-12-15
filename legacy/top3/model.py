@@ -9,10 +9,11 @@ import numpy as np
 import torch
 from torch import nn
 
-from simulator.tiles import RED
-
-from ..agent import DiscardPolicy
-from ..shanten import improving_tiles, shanten
+from decision import DiscardPolicy, TurnView
+from models.encoding import EncodedTurn
+from riichi.shanten import shanten
+from riichi.tiles import RED
+from riichi.ukeire import improving_tiles
 
 BASE = 3 * 71 + 154 + 34 + 34 + 3
 EXTRA = 10
@@ -45,9 +46,11 @@ def _marks(table, kind: int) -> tuple[float, float, float]:
     return genbutsu, suji, riichi
 
 
-def candidate_rows(view, table, seen, drawn) -> np.ndarray:
+def candidate_rows(view: EncodedTurn) -> np.ndarray:
     """训练牌谱和在线决策使用同一组候选特征。"""
+    table = view.table
     context = table.context
+    seen, drawn = view.visible, view.draw
     remaining = [4 - int(n) for n in seen]
     dora = context[34:68]
     seats = [value for seat in table.seats for value in seat]
@@ -96,8 +99,8 @@ class Ranker(nn.Module, DiscardPolicy):
             param.requires_grad = False
 
     @torch.inference_mode()
-    def choose(self, view):
-        rows = candidate_rows(view, view.public(), view.game.visible_counts(), view.game.draw)
+    def choose(self, view: TurnView):
+        rows = candidate_rows(EncodedTurn(view.game, view.actions))
         scores = self(torch.as_tensor(rows, device=self.prior.weight.device))
         return view.actions[int(scores.argmax())]
 

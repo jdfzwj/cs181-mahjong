@@ -25,11 +25,11 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from decision.models.top3 import FEAT, GENBUTSU, SHANTEN, UKEIRE, Ranker, candidate_rows
-from replay.houou import GameLog, TRAIN_MATCHES, VAL_MATCHES, iter_games, select_games
+from replay.houou import TRAIN_MATCHES, VAL_MATCHES, GameLog, iter_games, select_games
 from replay.tenhou import read_mjai
+from training.paths import CACHE_DIR, CHECKPOINTS_DIR
 
-from .paths import CACHE_DIR, CHECKPOINTS_DIR
+from .model import FEAT, GENBUTSU, SHANTEN, UKEIRE, Ranker, candidate_rows
 
 OUT = CHECKPOINTS_DIR / "top3.pt"
 CACHE = CACHE_DIR / "houou_v1" / "top3_cache.pt"
@@ -41,7 +41,7 @@ def _rows(decision) -> tuple[np.ndarray, int] | None:
     actions = decision.view.actions
     if decision.shown not in actions or len(actions) < 2:
         return None
-    return candidate_rows(decision.view, decision.table, decision.view.visible, decision.view.draw), actions.index(decision.shown)
+    return candidate_rows(decision.view), actions.index(decision.shown)
 
 
 def pack_log(game: GameLog) -> tuple[list[tuple[np.ndarray, int]], int]:
@@ -354,7 +354,7 @@ def guide() -> None:
     val_safer, val_broke = _patterns(val)
     print(f"加重 看见更多 {len(safer)} 听牌退回 {len(broke)}", flush=True)
     print(f"验证里 看见更多 {len(val_safer)} 听牌退回 {len(val_broke)}", flush=True)
-    base1, base2, base3 = _coverage(model, val, device)
+    _, _, base3 = _coverage(model, val, device)
     safe1, _, _ = _coverage(model, val_safer, device) if val_safer else (0.0, 0.0, 0.0)
     broke1, _, _ = _coverage(model, val_broke, device) if val_broke else (0.0, 0.0, 0.0)
     print(f"引导前 验证前三 {base3:.3f} 看见更多前一 {safe1:.3f} 退听前一 {broke1:.3f}", flush=True)

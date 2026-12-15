@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 from riichienv import Action, ActionType, Meld, Observation, check_riichi_candidates
 
-from .tiles import Tile
+from riichi.tiles import Tile
 
 
 @dataclass(frozen=True, slots=True)

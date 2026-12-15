@@ -1,24 +1,31 @@
-"""按未见牌的剩余枚数估计进张、下一摸和听牌收益。"""
+"""进攻前瞻。已听牌时估计和牌收益，未听牌时枚举下一摸。"""
 
 from __future__ import annotations
 
-from riichienv import Conditions, HandEvaluator
+from riichi.scoring import extra_uid, score_win, waits
+from riichi.shanten import shanten
+from riichi.tiles import Tile, counts_of
+from riichi.ukeire import remaining_counts
+from simulator import Discard, Position
 
-from simulator import Position
-from simulator.tiles import Tile, counts_of
+from .state import TurnView
 
-from .shanten import improving_tiles, shanten
+
+def attack_value(view: TurnView, action: Discard) -> float:
+    candidate = view.describe(action)
+    if candidate.distance <= 0:
+        return tenpai_value(view.game, view.player, candidate.hand, action.riichi, candidate.tile.kind)
+    return draw_value(view.game, view.player, candidate.hand, candidate.tile.kind)
 
 
 def tenpai_value(game: Position, player: int, hand: list[Tile], declare: bool, discarded: int) -> float:
     use_riichi = declare or game.players[player].riichi
-    ready = _waits(game, hand)
-    remaining = remaining_counts(game, hand)
-    remaining[discarded] = max(0, remaining[discarded] - 1)
+    ready = waits(game, hand)
+    remaining = remaining_counts(game, hand, discarded)
     best = None
     ukeire = 0
     for kind in ready:
-        scored = _score(game, hand, kind, use_riichi)
+        scored = score_win(game, hand, kind, use_riichi)
         if scored is None:
             continue
         ukeire += remaining[kind]
@@ -37,8 +44,7 @@ def tenpai_value(game: Position, player: int, hand: list[Tile], declare: bool, d
 
 
 def draw_value(game: Position, player: int, hand: list[Tile], discarded: int) -> float:
-    remaining = remaining_counts(game, hand)
-    remaining[discarded] = max(0, remaining[discarded] - 1)
+    remaining = remaining_counts(game, hand, discarded)
     total = sum(remaining)
     counts = counts_of(hand)
     if total <= 0:
@@ -50,7 +56,7 @@ def draw_value(game: Position, player: int, hand: list[Tile], discarded: int) ->
         counts[kind] += 1
         distance = shanten(counts)
         if distance < 0:
-            scored = _score(game, hand, kind, tsumo=True)
+            scored = score_win(game, hand, kind, tsumo=True)
             value = 0.0
             if scored is not None:
                 value = scored.tsumo_agari_ko * (3 if player == game.dealer else 2)
@@ -65,7 +71,7 @@ def draw_value(game: Position, player: int, hand: list[Tile], discarded: int) ->
 
 
 def _best_tenpai_after(game: Position, player: int, hand: list[Tile], drawn: int, discarded: int) -> float:
-    extra = Tile(_extra_uid(hand, drawn))
+    extra = Tile(extra_uid(hand, drawn))
     trial = hand + [extra]
     facing = any(seat != player and game.players[seat].riichi for seat in range(4))
     best = 0.0
@@ -94,46 +100,3 @@ def _progress(distance: int) -> float:
     if distance == 2:
         return 30.0
     return 0.0
-
-
-def ron_yaku(game: Position, hand: list[Tile], riichi: bool) -> bool:
-    for kind in _waits(game, hand):
-        if _score(game, hand, kind, riichi) is not None:
-            return True
-    return False
-
-
-def ukeire(game: Position, hand: list[Tile], discarded: int | None = None) -> tuple[int, list[int]]:
-    counts = counts_of(hand)
-    remaining = remaining_counts(game, hand)
-    if discarded is not None:
-        remaining[discarded] = max(0, remaining[discarded] - 1)
-    mask = improving_tiles(counts, remaining)
-    return sum(mask), mask
-
-
-def _waits(game: Position, hand: list[Tile]) -> list[int]:
-    melds = [m.native for m in game.players[game.player].melds]
-    return HandEvaluator([t.uid for t in hand], melds).get_waits()
-
-
-def _extra_uid(hand: list[Tile], kind: int) -> int:
-    # 对未知的下一张牌按普通牌估值，避免把每一张五都算成赤五。
-    used = {t.uid for t in hand}
-    return next(4 * kind + i for i in (1, 2, 3, 0) if 4 * kind + i not in used)
-
-
-def _score(game: Position, hand: list[Tile], kind: int, riichi=False, tsumo=False):
-    who = game.players[game.player]
-    win = _extra_uid(hand, kind)
-    evaluator = HandEvaluator([t.uid for t in hand] + [win], [m.native for m in who.melds])
-    conditions = Conditions(
-        tsumo=tsumo, riichi=riichi or who.riichi,
-        player_wind=(game.player - game.dealer) % 4, round_wind=game.kyoku // 4,
-    )
-    result = evaluator.calc(win, [t.uid for t in game.indicators], conditions)
-    return result if result.is_win else None
-
-
-def remaining_counts(game: Position, hand: list[Tile] | None = None) -> list[int]:
-    return [4 - n for n in game.visible_counts(hand)]

@@ -3,8 +3,9 @@
 import torch
 from torch import nn
 
-from ..agent import DiscardPolicy
-from ..shanten import shanten
+from decision import DiscardPolicy, TurnView
+from models.encoding import EncodedTurn
+from riichi.shanten import shanten
 
 FEAT = 3 * 71 + 154 + 34 + 34 + 3
 
@@ -24,12 +25,13 @@ class Imitate(nn.Module, DiscardPolicy):
         return self.net(feats).squeeze(-1)
 
     @torch.inference_mode()
-    def choose(self, view):
-        scores = self(candidate_rows(view, view.public()).to(self.net[0].weight.device))
+    def choose(self, view: TurnView):
+        scores = self(candidate_rows(EncodedTurn(view.game, view.actions)).to(self.net[0].weight.device))
         return view.actions[int(scores.argmax())]
 
 
-def candidate_rows(view, table) -> torch.Tensor:
+def candidate_rows(view: EncodedTurn) -> torch.Tensor:
+    table = view.table
     context = table.context
     seats = [value for seat in table.seats for value in seat]
     rows = []

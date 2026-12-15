@@ -6,10 +6,10 @@ from riichienv import GameRule, HandEvaluator, RiichiEnv
 from riichienv.convert import mjai_to_tid, tid_to_mjai
 
 from decision import Expectimax, Greedy, TurnView
-from decision.lookahead import ukeire
-from decision.shanten import shanten
+from decision.state import Candidate
+from decision.utility import ActionEvaluator
+from riichi.tiles import Tile, counts_of
 from simulator.position import Discard, Player, Position, River, replay_discards
-from simulator.tiles import Tile, counts_of
 
 
 def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...] = (),
@@ -52,10 +52,6 @@ def pose(hand: str, rivers: dict[int, str] | None = None, riichi: tuple[int, ...
     return Position(0, players, scores, 0, kyoku, 0, len(riichi), [marker], live, actions, tiles[-1].uid)
 
 
-def _view(game: Position) -> TurnView:
-    return TurnView(game, 0, game.discards)
-
-
 def _name(game: Position, action) -> str:
     tile = next(tile for tile in game.players[0].hand if tile.uid == action.uid)
     return tile.name() + (" 立直" if action.riichi else "")
@@ -73,18 +69,14 @@ def _waits_of(counts: list[int]) -> set[int]:
     return set(HandEvaluator(tiles).get_waits())
 
 
-def _good_mass(game: Position, action) -> float:
-    hand = [tile for tile in game.players[0].hand if tile.uid != action.uid]
-    counts = counts_of(hand)
-    distance = shanten(counts)
-    if distance <= 0:
+def _good_mass(candidate: Candidate) -> float:
+    counts = counts_of(candidate.hand)
+    if candidate.distance <= 0:
         return 8.0 if _ryanmen(_waits_of(counts)) else 1.0
-    kind = next(tile.kind for tile in game.players[0].hand if tile.uid == action.uid)
-    total, mask = ukeire(game, hand, kind)
-    if distance > 1:
-        return float(total)
+    if candidate.distance > 1:
+        return float(candidate.ukeire)
     mass = 0.0
-    for accept, copies in enumerate(mask):
+    for accept, copies in enumerate(candidate.accept):
         if copies <= 0:
             continue
         counts[accept] += 1
@@ -94,13 +86,14 @@ def _good_mass(game: Position, action) -> float:
     return mass
 
 
-def _candidates(game: Position, view: TurnView):
+def _candidates(view: TurnView, evaluator: ActionEvaluator):
     rows = []
     for action in view.actions:
         if action.riichi:
             continue
-        core = view._core_of(action)
-        rows.append((action, core["distance"], view._ukeire(action), core["loss"], _good_mass(game, action)))
+        candidate = view.describe(action)
+        loss = evaluator.risk.estimate(candidate.tile.kind).loss
+        rows.append((action, candidate.distance, candidate.ukeire, loss, _good_mass(candidate)))
     return rows
 
 
@@ -152,8 +145,9 @@ def main() -> None:
     for row in CASES:
         group, title, hand, rivers, riichi, dora, scores, kyoku = row[:8]
         game = pose(hand, rivers, riichi, dora, scores, kyoku, row[8] if len(row) > 8 else None)
-        view = _view(game)
-        rows = _candidates(game, view)
+        view = TurnView.from_position(game)
+        evaluator = ActionEvaluator(view)
+        rows = _candidates(view, evaluator)
         wanted = _best_rows(rows, (lambda row: row[4]) if group == "好型" else (lambda row: row[2]))
         names = {_plain(game, row[0]) for row in wanted}
         choices = {"贪心": greedy.choose(view), "搜索": search.choose(view)}
@@ -177,7 +171,7 @@ def main() -> None:
         if any(_plain(game, action) not in names for action in choices.values()):
             shown = []
             for action, distance, useful, loss, mass in sorted(rows, key=lambda row: (row[1], -row[2]))[:4]:
-                shown.append(f"{_plain(game, action)} 向听{distance} 进张{useful} 危险{loss:.0f} 好型{mass:.1f} 值{view._value(action):.0f}")
+                shown.append(f"{_plain(game, action)} 向听{distance} 进张{useful} 危险{loss:.0f} 好型{mass:.1f} 值{evaluator.value(action):.0f}")
             lines.append("  " + " | ".join(shown))
     print("\n".join(lines))
     print()

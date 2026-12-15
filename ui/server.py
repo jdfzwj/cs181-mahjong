@@ -15,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from decision import Greedy
+from riichi.tiles import Tile
 from simulator import Discard, Match, Position
 from simulator.position import River
-from simulator.tiles import Tile
 
 HUMAN = 0
 LOCK = threading.Lock()

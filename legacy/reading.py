@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import lru_cache
 
-from simulator.tiles import TERMINALS_HONORS
+from riichi.tiles import TERMINALS_HONORS
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,8 +287,7 @@ def _standard(key: tuple[int, ...], n_melds: int) -> int:
         if melds + partial > n_melds:
             partial = n_melds - melds
         value = 2 * n_melds - 2 * melds - partial - (1 if head else 0)
-        if value < best:
-            best = value
+        best = min(best, value)
 
     def rec(melds: int, partial: int, head: bool, index: int) -> None:
         nonlocal best
