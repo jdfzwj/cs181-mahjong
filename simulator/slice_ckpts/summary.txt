@@ -1,0 +1,15 @@
+牌山-后半	验证全体 0.885	验证专训 0.894	超过 1	测试全体 0.897	测试专训 0.902	训练 88090	验证 898	测试 601	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\牌山_后半.pt
+巡目-18巡后	验证全体 0.873	验证专训 0.885	超过 1	测试全体 0.883	测试专训 0.899	训练 39755	验证 418	测试 298	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\巡目_18巡后.pt
+外面立直-有立直	验证全体 0.876	验证专训 0.882	超过 1	测试全体 0.906	测试专训 0.909	训练 55142	验证 688	测试 308	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\外面立直_有立直.pt
+顺位-第3	验证全体 0.918	验证专训 0.923	超过 1	测试全体 0.902	测试专训 0.905	训练 65208	验证 794	测试 389	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\顺位_第3.pt
+分差-落后	验证全体 0.926	验证专训 0.930	超过 1	测试全体 0.910	测试专训 0.903	训练 171948	验证 1797	测试 925	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\分差_落后.pt
+分差-领先	验证全体 0.924	验证专训 0.926	超过 1	测试全体 0.917	测试专训 0.921	训练 46487	验证 498	测试 252	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\分差_领先.pt
+场次-南场	验证全体 0.928	验证专训 0.928	超过 0	测试全体 0.920	测试专训 0.920	训练 145592	验证 1255	测试 916	
+局数-南三四	验证全体 0.903	验证专训 0.903	超过 0	测试全体 0.957	测试专训 0.957	训练 66677	验证 692	测试 254	
+向听-两向听以上	验证全体 0.911	验证专训 0.911	超过 0	测试全体 0.915	测试专训 0.915	训练 182206	验证 2072	测试 1086	
+向听-听牌	验证全体 0.968	验证专训 0.971	超过 1	测试全体 0.949	测试专训 0.961	训练 37500	验证 377	测试 257	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\向听_听牌.pt
+南场分差-南场-落后	验证全体 0.926	验证专训 0.928	超过 1	测试全体 0.916	测试专训 0.915	训练 92174	验证 699	测试 610	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\南场分差_南场-落后.pt
+南场分差-南场-领先	验证全体 0.925	验证专训 0.931	超过 1	测试全体 0.915	测试专训 0.926	训练 24888	验证 160	测试 189	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\南场分差_南场-领先.pt
+听牌且有立直-听牌有立直	验证全体 0.936	验证专训 0.972	超过 1	测试全体 0.949	测试专训 0.983	训练 9999	验证 109	测试 59	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\听牌且有立直_听牌有立直.pt
+南三四落后-是	验证全体 0.889	验证专训 0.895	超过 1	测试全体 0.955	测试专训 0.949	训练 42842	验证 334	测试 178	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\南三四落后_是.pt
+南三四领先-是	验证全体 0.914	验证专训 0.943	超过 1	测试全体 0.964	测试专训 0.964	训练 11783	验证 70	测试 56	C:\Users\Zhuangyixin\Desktop\麻将\simulator\_logs\slices\南三四领先_是.pt
