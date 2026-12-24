@@ -8,6 +8,7 @@ from abc import ABC, abstractmethod
 from riichienv import Action, ActionType, calculate_shanten
 
 from riichi.scoring import ron_yaku
+from riichi.tiles import Tile
 from simulator import Choice, Discard, Position
 
 from .risk import RiskModel
@@ -30,6 +31,33 @@ class DiscardPolicy(ABC):
         if native and (kan := _kan_action(game, native)) is not None:
             return kan
         return self.choose(TurnView.from_position(game))
+
+
+class DiscardPrior(DiscardPolicy):
+    """队友的四项冻结先验。现物按至少一家立直家的牌河判定。"""
+
+    def rank(self, view: TurnView) -> list[Discard]:
+        safe = {
+            item.tile.kind
+            for seat, who in enumerate(view.game.players) if seat != view.player and who.riichi
+            for item in who.river
+        }
+        draw = Tile(view.game.draw) if view.game.draw is not None else None
+
+        def score(action: Discard) -> float:
+            candidate = view.describe(action)
+            tile = candidate.tile
+            drawn = draw is not None and (tile.kind, tile.aka) == (draw.kind, draw.aka)
+            return (
+                -9 * candidate.distance + 0.15 * (candidate.ukeire / 10)
+                + 4 * (tile.kind in safe) + 2 * drawn
+            )
+
+        # 同分时优先普通弃牌，再按牌号排序，避免依赖牌谱的动作顺序。
+        return sorted(view.actions, key=lambda a: (-score(a), a.riichi, a.uid))
+
+    def choose(self, view: TurnView) -> Discard:
+        return self.rank(view)[0]
 
 
 class RandomPolicy:

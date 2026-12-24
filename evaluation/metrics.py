@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
+
 import numpy as np
 
 from simulator import Match
 
 
-def match_metrics(match: Match, hero_seat: int, times_ms: list[float]) -> dict:
+def match_metrics(match: Match, hero_seat: int, times_ms: list[float],
+                  post: list[dict | None], start_score: int) -> dict:
     ranks = match.env.ranks()
     if (
         sorted(ranks) != [1, 2, 3, 4]
@@ -19,13 +22,22 @@ def match_metrics(match: Match, hero_seat: int, times_ms: list[float]) -> dict:
     if any(not hand.events for hand in match.hands):
         raise RuntimeError("对局记录缺少小局结算事件")
     wins = dealt = 0
-    for hand in match.hands:
+    triggered = []
+    for hand, choice in zip(match.hands, post, strict=True):
         hora = [event for event in hand.events if event["type"] == "hora"]
-        wins += any(event["actor"] == hero_seat for event in hora)
-        dealt += any(
+        won = any(event["actor"] == hero_seat for event in hora)
+        lost = any(
             event["target"] == hero_seat and event["actor"] != hero_seat
             for event in hora
         )
+        wins += won
+        dealt += lost
+        if choice is not None:
+            triggered.append({
+                **choice, "win": won, "deal_in": lost,
+                "net": hand.scores[hero_seat] - start_score,
+            })
+        start_score = hand.scores[hero_seat]
     return {
         "hero_seat": hero_seat,
         "hands": len(match.hands),
@@ -35,9 +47,21 @@ def match_metrics(match: Match, hero_seat: int, times_ms: list[float]) -> dict:
         "hero_rank": ranks[hero_seat],
         "wins": wins,
         "deal_ins": dealt,
+        "post_riichi_hands": triggered,
         "decisions": len(times_ms),
         "p50_ms": float(np.percentile(times_ms, 50)) if times_ms else None,
         "p95_ms": float(np.percentile(times_ms, 95)) if times_ms else None,
+    }
+
+
+def _outcomes(hands: list[dict]) -> dict:
+    n = len(hands)
+    return {
+        "hands": n,
+        "decisions": sum(hand["decisions"] for hand in hands),
+        "win_rate": sum(hand["win"] for hand in hands) / n if n else None,
+        "deal_in_rate": sum(hand["deal_in"] for hand in hands) / n if n else None,
+        "mean_net": sum(hand["net"] for hand in hands) / n if n else None,
     }
 
 
@@ -46,6 +70,11 @@ def summarize(rows: list[dict]) -> dict:
     if not rows:
         raise ValueError("需要至少一个完整半庄")
     hands = sum(row["hands"] for row in rows)
+    post = [hand for row in rows for hand in row["post_riichi_hands"]]
+    groups = defaultdict(lambda: defaultdict(list))
+    for hand in post:
+        for axis, value in hand["tags"].items():
+            groups[axis][value].append(hand)
     return {
         "hero_mean_rank": sum(row["hero_rank"] for row in rows) / len(rows),
         "hero_wins": sum(row["hero_rank"] == 1 for row in rows),
@@ -55,4 +84,12 @@ def summarize(rows: list[dict]) -> dict:
         "hero_fourth_rate": sum(row["hero_rank"] == 4 for row in rows) / len(rows),
         "hero_win_rate": sum(row["wins"] for row in rows) / hands,
         "hero_deal_in_rate": sum(row["deal_ins"] for row in rows) / hands,
+        "post_riichi": {
+            **_outcomes(post),
+            "trigger_rate": len(post) / hands,
+            "groups": {
+                axis: {value: _outcomes(items) for value, items in buckets.items()}
+                for axis, buckets in groups.items()
+            },
+        },
     }

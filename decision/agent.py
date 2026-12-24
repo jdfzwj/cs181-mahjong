@@ -11,9 +11,9 @@ from .utility import ActionEvaluator
 
 
 class Expectimax(DiscardPolicy):
-    """所有弃牌都做前瞻，保留原策略供对照。"""
+    """按局内期望点数排序，面对立直且已有荣和役时跳过追立。"""
 
-    def choose(self, view: TurnView) -> Discard:
+    def rank(self, view: TurnView) -> list[Discard]:
         evaluator = ActionEvaluator(view)
         candidates = []
         for action in view.actions:
@@ -22,7 +22,10 @@ class Expectimax(DiscardPolicy):
                 if candidate.distance <= 0 and ron_yaku(view.game, candidate.hand, False):
                     continue
             candidates.append(action)
-        return max(candidates, key=lambda a: (evaluator.value(a), -view.kind(a)))
+        return sorted(candidates, key=lambda a: (-evaluator.value(a), view.kind(a)))
+
+    def choose(self, view: TurnView) -> Discard:
+        return self.rank(view)[0]
 
 
 class PostRiichi(DiscardPolicy):
@@ -33,6 +36,6 @@ class PostRiichi(DiscardPolicy):
         self.strategy = strategy if strategy is not None else Expectimax()
 
     def choose(self, view: TurnView) -> Discard:
-        if not view.facing_riichi or view.game.players[view.player].riichi or len(view.actions) < 2:
+        if not view.post_riichi_choice:
             return self.baseline.choose(view)
         return self.strategy.choose(view)

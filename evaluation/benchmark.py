@@ -5,23 +5,35 @@ from __future__ import annotations
 from collections.abc import Sequence
 from time import perf_counter_ns
 
-from simulator import Choice, Match, Policy, Position
+from decision import TurnView
+from simulator import Choice, Discard, Match, Policy, Position
 
 from .metrics import match_metrics
+from .slices import tags
 
 
 class TimedPolicy:
     def __init__(self, agent: Policy):
         self.agent = agent
         self.ms: list[float] = []
+        self.post: list[dict | None] = []
+        self._current = None
 
     def react(self, position: Position) -> Choice:
         start = perf_counter_ns()
         action = self.agent.react(position)
         self.ms.append((perf_counter_ns() - start) / 1e6)
+        if isinstance(action, Discard):
+            view = TurnView.from_position(position)
+            if view.post_riichi_choice:
+                if self._current is None:
+                    self._current = {"tags": tags(view), "decisions": 0}
+                self._current["decisions"] += 1
         return action
 
     def on_hand_end(self, seat: int, score: int) -> None:
+        self.post.append(self._current)
+        self._current = None
         callback = getattr(self.agent, "on_hand_end", None)
         if callback is not None:
             callback(seat, score)
@@ -34,5 +46,6 @@ def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero
     hero = TimedPolicy(agent)
     agents = list(opponents)
     agents.insert(hero_seat, hero)
+    start_score = match.scores[hero_seat]
     match.play(agents)
-    return match_metrics(match, hero_seat, hero.ms)
+    return match_metrics(match, hero_seat, hero.ms, hero.post, start_score)

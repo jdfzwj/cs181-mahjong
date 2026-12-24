@@ -44,8 +44,13 @@ class TurnView:
             raise ValueError("观测与行动者不匹配")
         self.game = game
         self.player = player
-        self.actions = actions
         self._tiles = {t.uid: t for t in game.players[player].hand}
+        # 实战保留实体编号，MJAI 只区分牌种、赤牌与立直。两边都按后者计候选。
+        distinct = {}
+        for action in actions:
+            tile = self._tiles[action.uid]
+            distinct.setdefault((tile.kind, tile.aka, action.riichi), action)
+        self.actions = list(distinct.values())
         self._candidates: dict[int, Candidate] = {}
 
     @classmethod
@@ -56,13 +61,18 @@ class TurnView:
     def facing_riichi(self) -> bool:
         return any(who.riichi for seat, who in enumerate(self.game.players) if seat != self.player)
 
+    @property
+    def post_riichi_choice(self) -> bool:
+        return len(self.actions) > 1 and not self.game.players[self.player].riichi and self.facing_riichi
+
     def kind(self, action: Discard) -> int:
         return self._tiles[action.uid].kind
 
     def describe(self, action: Discard) -> Candidate:
         if action.uid not in self._candidates:
-            hand = self.game.players[self.player].hand
-            self._candidates[action.uid] = Candidate(
-                self.game, self._tiles[action.uid], [t for t in hand if t.uid != action.uid]
-            )
+            # 回放中同种普通牌可能共用 uid，只移除一枚。
+            hand = self.game.players[self.player].hand.copy()
+            tile = self._tiles[action.uid]
+            hand.remove(tile)
+            self._candidates[action.uid] = Candidate(self.game, tile, hand)
         return self._candidates[action.uid]
