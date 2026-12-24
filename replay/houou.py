@@ -11,7 +11,7 @@ import argparse
 import hashlib
 import json
 import os
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from itertools import islice
 from pathlib import Path
@@ -34,15 +34,13 @@ class GameLog:
         return "test" if bucket == 9 else "val" if bucket == 8 else "train"
 
 
-def _rows(path: str | Path | None) -> Iterator[dict]:
-    import pyarrow.parquet as pq
-
+def _files(path: str | Path | None) -> tuple[list, Callable]:
     if path:
         local = Path(path).expanduser()
         files = sorted(local.glob("*.parquet")) if local.is_dir() else [local]
         if not files:
             raise FileNotFoundError(f"{local} 中没有 Parquet 分片")
-        streams = (file.open("rb") for file in files)
+        return files, lambda file: file.open("rb")
     else:
         from huggingface_hub import HfFileSystem
 
@@ -51,13 +49,22 @@ def _rows(path: str | Path | None) -> Iterator[dict]:
         files = sorted(f for f in fs.ls(root, detail=False) if f.endswith(".parquet"))
         if not files:
             raise FileNotFoundError(f"{root} 中没有 Parquet 分片")
-        streams = (fs.open(f, "rb", block_size=2**20, cache_type="readahead") for f in files)
+        return files, lambda file: fs.open(file, "rb", block_size=2**20, cache_type="readahead")
 
-    for stream in streams:
+
+def _file_rows(files: Iterable, opener: Callable) -> Iterator[dict]:
+    import pyarrow.parquet as pq
+
+    for file in files:
+        stream = opener(file)
         # 只读取需要的列。短实验常在分片中途退出，避免残留后台预取线程。
         with stream, pq.ParquetFile(stream, pre_buffer=False) as parquet:
             for batch in parquet.iter_batches(batch_size=32, columns=COLUMNS, use_threads=False):
                 yield from batch.to_pylist()
+
+
+def _rows(path: str | Path | None) -> Iterator[dict]:
+    yield from _file_rows(*_files(path))
 
 
 def deal_key(events: str) -> str:
@@ -93,25 +100,38 @@ def iter_games(path: str | Path | None = None) -> Iterator[GameLog]:
 
 def select_games(
     train: int, val: int = 8, test: int = 4,
-    *, exclude: Iterable[str] = (), path: str | Path | None = None,
+    *, exclude: Iterable[str] = (), path: str | Path | None = None, shards: int = 1,
 ) -> tuple[list[GameLog], list[GameLog], list[GameLog]]:
     """按固定分区取样，扩充训练集时不挪用验证、测试牌谱。"""
     limits = {"train": train, "val": val, "test": test}
-    if min(limits.values()) < 0 or not sum(limits.values()):
+    if min(limits.values()) < 0 or not sum(limits.values()) or shards < 1:
         raise ValueError("样本数必须非负且总数大于零")
     groups = {split: [] for split in limits}
     blocked = set(exclude)
-    remaining = sum(limits.values())
-    for game in iter_games(path):
-        group = groups[game.split]
-        if game.game_id in blocked or game.deal in blocked or len(group) == limits[game.split]:
-            continue
-        group.append(game)
-        remaining -= 1
-        if not remaining:
-            return groups["train"], groups["val"], groups["test"]
+    if shards == 1:
+        inputs = [iter_games(path)]
+    else:
+        files, opener = _files(path or os.getenv("HOUOU_PARQUET"))
+        count = min(len(files), shards)
+        files = [files[i * (len(files) - 1) // max(1, count - 1)] for i in range(count)]
+        inputs = [unique_games(_file_rows([file], opener)) for file in files]
+    for i, stream in enumerate(inputs, 1):
+        targets = {split: (i * limit) // len(inputs) for split, limit in limits.items()}
+        try:
+            for game in stream:
+                group = groups[game.split]
+                if game.game_id in blocked or game.deal in blocked or len(group) == targets[game.split]:
+                    continue
+                group.append(game)
+                blocked.add(game.deal)
+                if all(len(groups[split]) == n for split, n in targets.items()):
+                    break
+        finally:
+            stream.close()
     sizes = {split: len(group) for split, group in groups.items()}
-    raise ValueError(f"各分区可用场数 {sizes}，需要 {limits}")
+    if sizes != limits:
+        raise ValueError(f"各分区可用场数 {sizes}，需要 {limits}")
+    return groups["train"], groups["val"], groups["test"]
 
 
 def main() -> None:

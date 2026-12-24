@@ -8,6 +8,7 @@ read_mjai 在立直宣言前截取本家观测，把宣言和随后的弃牌合�
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from riichienv import GameRule, RiichiEnv
@@ -29,10 +30,8 @@ class Decision:
     target: tuple[tuple[float, ...], ...]
 
 
-def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
-    """一场 MJAI JSONL。每局独立回放，坏局的任何前缀都不参与训练。"""
-    decisions = []
-    errors = 0
+def iter_hands(text: str) -> Iterator[list[dict]]:
+    """按小局分组，保留结算事件。调用方完整读取后才提交样本。"""
     hand = None
     started = ended = False
     for line in text.splitlines():
@@ -47,10 +46,7 @@ def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
         elif kind == "start_kyoku" and hand is None:
             hand = [event]
         elif kind == "end_kyoku" and hand is not None:
-            try:
-                decisions.extend(_replay(hand, labels))
-            except (ParseError, ValueError, KeyError):
-                errors += 1
+            yield hand
             hand = None
         elif kind == "end_game" and hand is None:
             ended = True
@@ -60,16 +56,34 @@ def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
             raise ParseError(f"意外的 MJAI 事件 {kind}")
     if not ended:
         raise ParseError("未读到 end_game")
+
+
+def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
+    """一场 MJAI JSONL。每局独立回放，坏局的任何前缀都不参与训练。"""
+    def collect(env, game, shown, double, _):
+        target = threat_target(game, env.hands, double) if labels else EMPTY_TARGET
+        return Decision(game, shown, target)
+
+    decisions = []
+    errors = 0
+    for hand in iter_hands(text):
+        try:
+            decisions.extend(replay_discards_before_events(hand, collect))
+        except (ParseError, ValueError, KeyError):
+            errors += 1
     return decisions, errors
 
 
-def _replay(events, labels: bool) -> list[Decision]:
+def replay_discards_before_events[T](
+    events: list[dict], collect: Callable[[RiichiEnv, Position, Discard, set[int], int], T | None],
+) -> list[T]:
+    """在每次实打弃牌前提取样本，允许离线调用方用引擎暗手标注。"""
     env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
     env.apply_event({"type": "start_game"})
     out = []
     pending = None
     double = set()
-    for event in events:
+    for index, event in enumerate(events):
         kind = event["type"]
         if kind in ("hora", "ryukyoku"):
             break
@@ -88,8 +102,9 @@ def _replay(events, labels: bool) -> list[Decision]:
                           and a.riichi == (pending is not None)), None)
             if shown is None:
                 raise ParseError("牌谱弃牌不在合法候选中")
-            target = threat_target(game, env.hands, double) if labels else EMPTY_TARGET
-            out.append(Decision(game, shown, target))
+            row = collect(env, game, shown, double, index)
+            if row is not None:
+                out.append(row)
             if pending:
                 if not env.discards[actor] and not any(env.melds):
                     double.add(actor)

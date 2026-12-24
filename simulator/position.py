@@ -45,6 +45,7 @@ class Player:
     river: list[River] = field(default_factory=list)
     melds: list[Group] = field(default_factory=list)
     riichi: bool = False
+    last_tedashi: Tile | None = None
 
 
 @dataclass
@@ -69,6 +70,8 @@ class Position:
         called = {m.called_tile for groups in obs.melds for m in groups if m.opened}
         for seat, who in enumerate(hands):
             who.riichi = obs.riichi_declared[seat]
+            tedashi = obs.last_tedashis[seat]
+            who.last_tedashi = None if tedashi is None else Tile(tedashi)
             who.river = [
                 River(Tile(t), t == obs.riichi_sutehais[seat], t in called)
                 for t in obs.discards[seat]
