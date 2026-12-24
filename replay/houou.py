@@ -14,9 +14,6 @@ from pathlib import Path
 REPO = "hhim8826/tenhou-houou-mjai"
 REVISION = "f9a5a0dca2ce4a09d73749582694803c96b04b04"
 COLUMNS = ["game_id", "source", "kyoku_first", "aka_flag", "events"]
-TRAIN_MATCHES = 24
-VAL_MATCHES = 8
-EVAL_MATCHES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,7 +87,7 @@ def iter_games(path: str | Path | None = None) -> Iterator[GameLog]:
 
 
 def select_games(
-    train: int, val: int = VAL_MATCHES, test: int = EVAL_MATCHES,
+    train: int, val: int = 8, test: int = 4,
     *, exclude: Iterable[str] = (), path: str | Path | None = None,
 ) -> tuple[list[GameLog], list[GameLog], list[GameLog]]:
     """按固定分区取样，扩充训练集时不挪用验证、测试牌谱。"""

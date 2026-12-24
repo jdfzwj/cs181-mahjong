@@ -11,7 +11,6 @@ from riichienv import Action, ActionType, GameRule, RiichiEnv
 from .position import Choice, Discard, Position
 
 MODES = {"single": "default", "tonpuu": "4p-red-east", "hanchan": "4p-red-half"}
-UMA = (15, 5, -5, -15)
 
 
 def _action_order(action: Action) -> tuple:
@@ -67,9 +66,6 @@ class Match:
     @property
     def live_count(self) -> int:
         return len(self.env.wall) - 14
-
-    def table_points(self) -> list[float]:
-        return [(s - 25000) / 1000 + UMA[r - 1] for s, r in zip(self.scores, self.env.ranks())]
 
     def _prepare(self) -> None:
         self.positions: dict[int, Position] = {}

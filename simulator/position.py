@@ -106,7 +106,7 @@ class Position:
 
 
 def replay_discards(obs: Observation) -> list[Discard]:
-    """牌谱和何切实验只需要弃牌候选。MJAI 不区分同种普通牌的实体编号。"""
+    """牌谱回放只需要弃牌候选。MJAI 不区分同种普通牌的实体编号。"""
     legal = obs.legal_actions()
     reach = set()
     if any(a.action_type == ActionType.RIICHI for a in legal):

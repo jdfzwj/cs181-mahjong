@@ -6,11 +6,7 @@ __pycache__/
 .DS_Store
 
 # 项目数据和训练产物
-/data/raw/
-/data/cache/
-/data/checkpoints/
-/data/results/
-/simulator/_logs/
+/data/
 *.pt
 *.pth
 *.ckpt
