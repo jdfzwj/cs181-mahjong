@@ -1,4 +1,9 @@
-"""使用 RiichiEnv 的分家 MJAI 事件驱动 Mortal 对手。"""
+"""在 RiichiEnv 与 Mortal S42 之间转换各座位的观测和动作。
+
+MortalTeacher.open 为各座位建立独立会话，共用一份模型权重。choose 只传入
+该座位可见的 MJAI 事件，再从合法动作中匹配模型回复。若模型宣言立直，
+则用临时会话查询宣言牌，合并成一个 Discard 返回。
+"""
 
 from __future__ import annotations
 

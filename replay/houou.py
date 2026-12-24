@@ -1,4 +1,9 @@
-"""凤凰卓 MJAI 数据集。只在数据准备阶段访问 Hugging Face。"""
+"""从本地 Parquet 分片或 Hugging Face 逐场读取天凤凤凰卓的四人有赤半庄。
+
+iter_games 用首局配牌、宝牌指示牌和起始点数生成指纹，按指纹去重。
+GameLog.split 用同一指纹固定划分训练、验证和测试集，比例约为 8∶1∶1。
+直接运行本模块会回放指定数量的半庄，报告弃牌样本数和回放失败的小局数。
+"""
 
 from __future__ import annotations
 

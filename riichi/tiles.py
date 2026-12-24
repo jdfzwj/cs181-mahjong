@@ -1,4 +1,8 @@
-"""RiichiEnv 实体牌与研究特征的 34 种牌编码。"""
+"""在 RiichiEnv 的实体牌编号、策略使用的牌种和 MJAI 牌名之间转换。
+
+Tile.uid 取值 0 到 135，Tile.kind 用 uid 除以 4 取整，得到 0 到 33 的牌种编号。
+counts_of 按牌种计数，赤五与普通五合并。需要区分时读取 Tile.aka。
+"""
 
 from dataclasses import dataclass
 

@@ -1,4 +1,8 @@
-"""按局内期望点数比较候选动作，尚未建模最终顺位。"""
+"""为 Expectimax 计算每个弃牌动作的局内期望净收益，单位为点。
+
+ActionEvaluator.value 用未放铳概率乘以 search.attack_value 的进攻估值，
+再减去 RiskModel 已按概率加权的放铳损失。当前评分未计入半庄最终顺位。
+"""
 
 from __future__ import annotations
 

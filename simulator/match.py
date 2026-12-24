@@ -1,4 +1,9 @@
-"""单局、东风战和半庄共用同一个 RiichiEnv 驱动。"""
+"""按雀魂规则推进四人对局，默认打完整半庄，也支持单局和东风战。
+
+Match 为每个需要行动的座位生成 Position，收齐同一时刻的选择后交给引擎裁决。
+策略用一个 Discard 同时指定立直和宣言牌，Match.step 将其拆为两步提交。
+每局结束时，Match.hands 记录该局的结算事件和四家点数。
+"""
 
 from __future__ import annotations
 

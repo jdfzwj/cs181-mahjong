@@ -1,4 +1,9 @@
-"""把 RiichiEnv 的单家观测投影为策略特征。这里不持有环境、牌山或对手暗手。"""
+"""定义策略在一次行动时能看到的局面和能选择的动作。
+
+Position.from_observation 只保留本家手牌、公开信息和合法动作。
+牌山只提供剩余张数，对手手牌列表为空。实战和回放都用 Discard(uid, riichi)
+表示打哪张牌及是否立直，其他动作沿用 RiichiEnv 的 Action。
+"""
 
 from __future__ import annotations
 

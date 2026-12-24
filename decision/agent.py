@@ -1,4 +1,9 @@
-"""选择何时沿用基线，何时启用立直后攻防。"""
+"""决定哪些弃牌交给实验策略，并提供默认的 Expectimax 排序。
+
+PostRiichi 只在对手已立直、本家未立直且有至少两个弃牌动作时调用实验策略，
+其余弃牌交给 Greedy。默认的 Expectimax 会排除已有荣和役时的追立选项，
+再按 ActionEvaluator 估计的局内净收益从高到低排序。
+"""
 
 from __future__ import annotations
 

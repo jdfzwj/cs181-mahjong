@@ -1,4 +1,8 @@
-"""让任意实现 simulator.Policy 的策略与三家 Mortal S42 打完整半庄。"""
+"""让一个受测策略与三家 Mortal S42 打完整半庄，报告每场成绩和总体表现。
+
+play 运行单场对战。命令行通过 --policy 指定策略类或工厂，逐场递增种子并轮换受测座位。
+用 --output 将报告写入新的 JSON 文件。
+"""
 
 from __future__ import annotations
 

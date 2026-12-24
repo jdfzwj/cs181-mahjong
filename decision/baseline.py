@@ -1,4 +1,9 @@
-"""完整动作策略和只需实现弃牌选择的策略基类。"""
+"""定义弃牌实验共用的行动规则，并提供三种对照策略。
+
+DiscardPolicy.react 统一处理和牌、九种九牌、吃碰杠和跳过。
+子类的 choose 决定打哪张牌、是否立直。Greedy 依次比较向听数、进张枚数和放铳损失。
+DiscardPrior 对向听、进张、现物和摸入牌加权打分。RandomPolicy 从全部合法动作中随机选择。
+"""
 
 from __future__ import annotations
 

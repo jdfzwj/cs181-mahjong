@@ -1,4 +1,8 @@
-"""在研究用 34 维计数和 RiichiEnv 的实体牌编号之间转换。"""
+"""从 34 种牌的枚数计算向听数，供进张枚举和摸牌前瞻反复调用。
+
+shanten(counts) 将计数还原为 RiichiEnv 接受的实体牌编号，按计数缓存结果。
+返回 0 表示听牌，-1 表示手牌已构成和牌形。
+"""
 
 from functools import lru_cache
 

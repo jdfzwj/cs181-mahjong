@@ -1,4 +1,9 @@
-"""单次弃牌决策的可见状态。牌效按需计算，选择动作由策略负责。"""
+"""将实战和回放中的 Position 整理成同一套弃牌候选，供策略和评估共用。
+
+TurnView 按牌种、是否赤牌、是否立直合并重复动作。
+post_riichi_choice 判断这次选择是否纳入立直后实验。
+describe(action) 返回 Candidate，其中保存弃牌后的手牌，向听数和有效进张按需计算。
+"""
 
 from __future__ import annotations
 

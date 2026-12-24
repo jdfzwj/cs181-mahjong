@@ -1,4 +1,8 @@
-"""借助 RiichiEnv 判断待牌、役种及假设和牌时的得点。"""
+"""用 RiichiEnv 试算本家弃牌后能和哪些牌，以及每张牌能和多少点。
+
+waits 列出待牌，ron_yaku 判断给定立直条件下是否至少有一种待牌能荣和。
+score_win 试算指定牌的荣和或自摸得点，本场棒和供托由前瞻策略另计。
+"""
 
 from __future__ import annotations
 
