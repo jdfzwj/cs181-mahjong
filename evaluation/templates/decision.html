@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>立直后的一次弃牌</title>
+<style>
+:root{color-scheme:light;--paper:#f3f5ef;--ink:#172b28;--muted:#526962;--line:#c6d4ca;--brand:#156750;--tint:#dcefe1;--risk:#9a4e26}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{width:min(1090px,100% - 36px);margin:36px auto 70px}h1{font-size:clamp(30px,7vw,55px);line-height:1.08;margin:7px 0 15px;letter-spacing:-.05em}h2{font-size:21px;margin:0 0 10px}p{margin:0}.eyebrow{font-size:13px;color:var(--brand);letter-spacing:.15em;font-weight:750}header{padding:18px 0 22px;border-bottom:1px solid var(--line)}.sub,.meta,.foot,small{color:var(--muted)}.meta,.foot{font-size:13px;margin-top:10px}section{margin-top:24px}button{font:inherit;cursor:pointer}button:focus-visible{outline:3px solid var(--brand);outline-offset:3px}
+.options{display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px}.scenario{background:#fff;border:1px solid var(--line);color:var(--ink);border-radius:6px;padding:8px 12px}.scenario[aria-pressed=true]{background:var(--brand);color:white;border-color:var(--brand)}
+.seats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}.seat{background:white;border:1px solid var(--line);border-radius:8px;padding:10px;min-width:0}.seat.hero{background:var(--tint);border-color:#a5c7af}.seat strong{font-size:24px;font-variant-numeric:tabular-nums;display:block}.seat small{display:block}.danger{color:var(--risk);font-size:12px;font-weight:700}
+.tiles{display:flex;gap:4px;flex-wrap:wrap;align-content:flex-start;align-items:flex-start}.tile{display:inline-grid;place-items:center;min-width:28px;padding:2px 4px;background:#fff;border:1px solid #ccd7cc;border-bottom:3px solid #a3b8aa;min-height:28px;border-radius:4px;font:700 14px ui-monospace,monospace}.tile.declare{border:2px solid var(--risk);color:var(--risk)}.tile[data-suit=m]{color:#a0332d}.tile[data-suit=p]{color:#27499a}.tile[data-suit=s]{color:#1d6b4c}
+.hand-rail{display:flex;gap:20px;flex-wrap:wrap;margin:14px 0}.rail label{display:block;font-size:13px;color:var(--muted);margin-bottom:4px}
+.river{margin-top:8px;min-height:58px}.river .tile,.melds .tile{font-size:11px;min-width:21px;min-height:22px;padding:1px 2px}.melds{margin-top:6px}
+.callout{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:0 0 12px}.recommend{background:var(--tint);padding:10px 14px;border-radius:6px}.recommend span{display:block;color:var(--muted);font-size:13px}.recommend strong{font-size:20px}
+.table-wrap{overflow:auto;max-height:410px;background:white;border:1px solid var(--line);border-radius:8px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{padding:8px 11px;border-bottom:1px solid #e1e8df;text-align:right}tr:last-child td,tr:last-child th[scope=row]{border-bottom:0}th:first-child,td:first-child{text-align:left}thead th{position:sticky;top:0;background:#f8faf7;color:var(--muted);font-size:13px}tbody tr.on{background:#edf7ed}.detail{border:0;background:none;text-decoration:underline;text-underline-offset:3px;padding:0;color:var(--ink)}.good{font-weight:750;color:var(--brand)}
+.breakdown{background:white;border:1px solid var(--line);border-radius:8px;padding:14px;margin-top:12px}.bar-line{display:grid;grid-template-columns:10em 1fr 4em;gap:10px;align-items:center;font-size:13px;margin:4px 0}.bar{height:7px;background:#e8eee8;border-radius:6px;overflow:hidden}.fill{height:100%;background:var(--brand)}.bar-line output{text-align:right}
+@media(max-width:630px){main{width:calc(100% - 24px);margin-top:14px}.seats{grid-template-columns:repeat(2,minmax(0,1fr))}.seat strong{font-size:20px}th,td{padding:7px}.bar-line{grid-template-columns:8em 1fr 3.5em;gap:6px}.hand-rail{gap:10px}}
+</style>
+</head>
+<body><main>
+<header>
+<p class="eyebrow">CS181 · 四人立直麻将 · 决策演示</p>
+<h1>立直后的一次弃牌</h1>
+<p class="sub">固定手牌与牌河。改变四家分差，比较当局点数和最终顺位如何为候选牌排序。</p>
+<p id="meta" class="meta"></p>
+</header>
+<section aria-labelledby="situation"><h2 id="situation">牌桌场况</h2><div id="scenes" class="options"></div>
+<div id="seats" class="seats"></div>
+<div class="hand-rail"><div class="rail"><label>本家手牌</label><div id="hand" class="tiles"></div></div><div class="rail"><label>宝牌指示</label><div id="dora" class="tiles"></div></div></div>
+</section>
+<section aria-labelledby="actions"><h2 id="actions">两个目标的动作排序</h2>
+<div class="callout" aria-live="polite"><div class="recommend"><span>最大化当局期望净得点</span><strong id="pick-points"></strong></div>
+<div class="recommend"><span>最小化预计最终顺位</span><strong id="pick-rank"></strong></div></div>
+<div class="table-wrap" tabindex="0" aria-label="候选动作，按期望顺位排序"><table><thead><tr><th scope="col">弃牌</th><th scope="col">向听</th><th scope="col">进张</th><th scope="col">立即放铳</th><th scope="col">期望净得点</th><th scope="col" aria-sort="ascending">期望顺位</th></tr></thead><tbody id="choices"></tbody></table></div>
+<div class="breakdown" aria-live="polite"><h2 id="branch-title">机会分支</h2><p id="branch-sub" class="meta"></p><div id="branches"></div></div>
+<p id="note" class="foot"></p>
+</section></main>
+<script id="data" type="application/json">__SCENE_DATA__</script>
+<script>
+"use strict";
+const data=JSON.parse(document.getElementById("data").textContent);
+const el=id=>document.getElementById(id);
+const make=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node};
+const nf=new Intl.NumberFormat("zh-CN");
+const pct=x=>(100*x).toFixed(1)+"%";
+const signed=x=>(x>0?"+":"")+nf.format(Math.round(x));
+const honors={E:"东",S:"南",W:"西",N:"北",P:"白",F:"发",C:"中"};
+const tileName=text=>honors[text]??text;
+const name=row=>"打 "+tileName(row.tile)+(row.declare?" · 立直":"");
+const eventNames={hero_deal_in_immediate:"当前弃牌立即放铳",hero_deal_in:"后续本家放铳",hero_win:"本家和牌",opponent_ron:"他家之间荣和",opponent_tsumo:"他家自摸",draw:"荒牌流局",abort:"途中流局",continue_to_next_discard:"继续到本家下一次弃牌"};
+const tile=(text,flag=false)=>{const t=make("span",flag?"tile declare":"tile",tileName(text));t.dataset.suit=text.slice(1,2);return t};
+const sceneButtons=[];
+let current=0,selected;
+el("meta").textContent=[data.round,`${data.honba} 本场`,`供托 ${data.sticks} 根`,`牌山剩余 ${data.live} 张`].join("  ·  ");
+el("hand").replaceChildren(...data.hand.map(t=>tile(t)));
+el("dora").replaceChildren(...data.dora.map(t=>tile(t)));
+el("note").textContent=`来源 ${data.source} · 留出牌谱 ${data.game}。概率和期望值为模型估计，替换分差的按钮用于反事实演示。点数和顺位列分别按各自目标计算。`;
+function showBranch(row){
+  selected=row.id;
+  el("choices").querySelectorAll("tr").forEach(tr=>{
+    const active=tr.dataset.action===row.id;
+    tr.classList.toggle("on",active);
+    tr.querySelector("button").setAttribute("aria-pressed",String(active));
+  });
+  el("branch-title").textContent=name(row)+"的机会分支";
+  el("branch-sub").textContent=data.players.map((player,i)=>i===data.hero?null:player.name+"可荣和 "+pct(row.ron_by_seat[i])).filter(Boolean).join("  ·  ");
+  const lines=Object.entries(row.branches).filter(([,p])=>p>1e-9).sort((a,b)=>b[1]-a[1]).map(([event,value])=>{
+    const line=make("div","bar-line"),bar=make("div","bar"),fill=make("div","fill");
+    fill.style.width=pct(Math.min(1,value));bar.append(fill);
+    line.append(make("span","",eventNames[event]),bar,make("output","",pct(value)));return line;
+  });
+  el("branches").replaceChildren(...lines);
+}
+function render(i){
+  current=i;
+  const scene=data.scenes[i];
+  sceneButtons.forEach((btn,j)=>btn.setAttribute("aria-pressed",String(j===i)));
+  const players=data.players.map((p,j)=>{
+    const card=make("div","seat"+(j===data.hero?" hero":""));
+    card.append(make("b","",p.name+(p.dealer?" · 庄":"")),make("strong","",nf.format(scene.scores[j])));
+    card.append(make("small",p.riichi?"danger":"",j===data.hero?"当前行动":p.riichi?"已立直":"估计听牌 "+pct(scene.tenpai[j])));
+    const river=make("div","tiles river");river.setAttribute("aria-label","牌河");
+    river.append(...p.river.map(([t,r])=>tile(t,r)));card.append(river);
+    if(p.melds.length){const melds=make("div","tiles melds");melds.setAttribute("aria-label","副露");for(const meld of p.melds)melds.append(...meld.map(t=>tile(t)));card.append(melds);}
+    return card;
+  });
+  el("seats").replaceChildren(...players);
+  el("pick-rank").textContent=name(scene.choices.find(row=>row.rank_best));
+  el("pick-points").textContent=name(scene.choices.find(row=>row.points_best));
+  el("choices").replaceChildren(...scene.choices.map(row=>{
+    const tr=make("tr");tr.dataset.action=row.id;
+    const th=make("th");th.scope="row";
+    const btn=make("button","detail",name(row));btn.type="button";btn.addEventListener("click",()=>showBranch(row));th.append(btn);
+    if(i===0&&row.tile===data.shown.tile&&row.declare===data.shown.declare)th.append(make("small",""," · 实打"));
+    tr.append(th,make("td","",row.shanten),make("td","",row.ukeire),make("td","",pct(row.any_ron)),
+              make("td",row.points_best?"good":"",signed(row.points)),make("td",row.rank_best?"good":"",row.rank.toFixed(2)));
+    return tr;
+  }));
+  showBranch(scene.choices.find(row=>row.id===selected)??scene.choices[0]);
+}
+for(const [i,scene] of data.scenes.entries()){
+  const btn=make("button","scenario",scene.name);btn.type="button";btn.addEventListener("click",()=>render(i));
+  sceneButtons.push(btn);el("scenes").append(btn);
+}
+render(current);
+</script></body></html>

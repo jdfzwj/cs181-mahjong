@@ -2,7 +2,13 @@
 
 `dev/ECHO` 用 RiichiEnv 跑四人有赤完整半庄，研究对手立直后本家如何在进攻和防守之间取舍。主指标是平均最终顺位，越低越好。问题定义和课程联系见 [AGENTS.md](AGENTS.md)。
 
-## 从一次决策开始
+## 当前主线
+
+离线使用完整凤凰卓牌谱。逐家风险模型学习听牌和候选牌能否被荣和，事件模型学习四家结算，顺位模型学习进入下一局后的最终顺位分布。在线只在对手已立直、本家未立直且存在主动弃牌选择时接管，其余行动各实验组共用 Greedy。牌谱中的对手暗手只用来生成监督标签。
+
+使用 [开发与复现指南](docs/planning.md) 从训练到完整半庄对照和案例演示。核心代码入口是 [PlanningDiscard](decision/planning.py)。支持使用相同的概率与结算分支，分别按当局点数和最终顺位选牌。[首版实验结果](docs/results.md) 记录了离线概率评价、完整半庄对照和两种目标的动作分歧。Mortal S42 只作对战对手。
+
+## 不带权重的引擎示例
 
 从仓库根目录运行，使用 Python 3.12 和 `uv.lock`。默认环境只需 RiichiEnv 和 NumPy。下面的示例固定牌山，分别让基线、四项先验和前瞻策略对战三家 Greedy，每组轮换四个座位。
 
@@ -40,7 +46,7 @@ PY
 | 试新策略 | 继承 `DiscardPolicy`，实现 `choose(view)`，返回 `view.actions` 中的动作，传入 `PostRiichi(strategy)` |
 | 修改分组或评价指标 | [slices.py](evaluation/slices.py) 和 [metrics.py](evaluation/metrics.py) |
 
-Greedy 优先降低向听、增加进张，同分时比较放铳损失。默认 PostRiichi 接管后调用 Expectimax，用未放铳概率乘进攻收益，再扣除已按概率加权的损失。当前估值单位是局内点数，尚未直接优化半庄顺位。
+Greedy 优先降低向听、增加进张，同分时比较放铳损失。这个示例可在无牌谱和无权重的默认环境下运行。`PostRiichi()` 的无参策略仍使用原有的局内点数估值，正式对照通过 `evaluation.study` 显式传入训练好的 `PlanningDiscard`。
 
 ## 凤凰卓离线对照
 
@@ -53,7 +59,7 @@ uv run --locked --extra replay python -m evaluation.compare --split val --limit 
 
 [houou.py](replay/houou.py) 按首局配牌、指示牌和点数去重，以指纹固定划分训练、验证、测试集，比例约为 8∶1∶1。每个分区按读取顺序取样。[tenhou.py](replay/tenhou.py) 按天凤规则回放，宣言立直前截取观测，无法匹配合法弃牌时丢弃整局并计数。对手暗手只供可选的 [离线标签](replay/labels.py) 使用。
 
-[compare.py](evaluation/compare.py) 沿用 master 的同样本对照和分组方法。每次符合条件的弃牌都比较两种排序，报告真实动作进入前一、前二、前三的比例及仅一方命中的次数。自定义排序实现 `rank(view)`，按优先级返回动作列表，传给 `compare(decisions, left, right)`。
+[compare.py](evaluation/compare.py) 保留 master 的同样本牌谱一致率工具。每次符合条件的弃牌都比较两种排序，报告真实动作进入前一、前二、前三的比例及仅一方命中的次数。该指标只用于分析行为，未加入主线搜索的候选筛选。用 [decision_diff.py](evaluation/decision_diff.py) 分析新版两种目标在同一局面上的动作分歧。
 
 - `DiscardPrior` 沿用四项固定评分。向听乘 −9，进张枚数除以 10 后乘 0.15，至少一家立直家的牌河中有该牌加 4，与摸入牌同种且赤牌标记相同加 2。同分优先不立直。
 - `Expectimax` 使用实战排序，已有荣和役时过滤的追立动作在离线也不会命中。候选数少时前三覆盖率容易偏高，应同时看第一名和样本数。

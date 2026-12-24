@@ -1,0 +1,275 @@
+"""有限深度 Expectimax。比较合法弃牌，搜索四人结算及未来的本家弃牌机会。
+
+每个机会节点先处理当前弃牌的荣和，再使用牌谱条件事件估计。最浅层将
+固定的人类后续策略近似到小局结束。增加深度时展开下一次自己的决策。
+有限采样会忽略没有展开的对手细节，实战仍由 RiichiEnv 执行完整规则。
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, replace
+from itertools import product
+from time import perf_counter_ns
+
+from riichienv import check_riichi_candidates
+
+from riichi.scoring import score_win, waits
+from riichi.tiles import RED, Tile
+from simulator import Discard, Position
+from simulator.position import River
+
+from .agent import PostRiichi
+from .baseline import DiscardPolicy
+from .events import Payment, context, representative
+from .hanchan import OutcomeValue, Table
+from .model import PlanningModel
+from .state import Candidate, TurnView
+
+
+@dataclass(frozen=True)
+class SearchConfig:
+    depth: int = 1
+    payment_samples: int = 16
+    draw_samples: int = 3
+    max_nodes: int = 1400
+    budget_ms: float | None = None
+    bounded_prune: bool = True
+    riichi_only: bool = False
+
+    def __post_init__(self):
+        if not 1 <= self.depth <= 3 or min(self.payment_samples, self.draw_samples, self.max_nodes) < 1:
+            raise ValueError("深度在 1 到 3 之间，分支预算为正数")
+        if self.budget_ms is not None and self.budget_ms <= 0:
+            raise ValueError("时间预算必须为正")
+
+
+@dataclass
+class ActionEstimate:
+    action: Discard
+    value: float
+    by_seat: tuple[float, ...]
+    deal_in: float
+    branches: dict[str, float]
+    pruned: bool = False
+
+
+@dataclass
+class Plan:
+    actions: list[ActionEstimate]
+    depth: int
+    nodes: int
+    pruned: int
+    p_tenpai: tuple[float, ...]
+
+
+class BudgetExpired(Exception):
+    pass
+
+
+def _draws(pos: Position, child: Candidate, limit: int) -> list[tuple[float, int]]:
+    """给定已等到下次弃牌，从未见牌按枚数抽样，排除已在事件分支计入的自摸。"""
+    visible = pos.visible_counts()
+    all_known = {
+        tile.uid for player in pos.players
+        for tile in [*player.hand, *(r.tile for r in player.river),
+                     *(tile for meld in player.melds for tile in meld.tiles)]
+    } | {tile.uid for tile in pos.indicators}
+    own_ids = {tile.uid for tile in child.hand}
+    ready = set(waits(pos, child.hand)) if child.distance == 0 else set()
+    counts = Counter()
+    for kind, count in enumerate(visible):
+        unseen = max(0, 4 - count)
+        if not unseen:
+            continue
+        if kind in ready and score_win(pos, child.hand, kind, tsumo=True) is not None:
+            continue
+        red = 4 * kind
+        if red in RED and red not in all_known:
+            counts[red] = 1
+            unseen -= 1
+        if unseen:
+            normal = next((red + index for index in range(4)
+                           if red + index not in own_ids and red + index not in RED), None)
+            if normal is not None:
+                counts[normal] = unseen
+    return representative(counts, limit)
+
+
+def _next_view(pos: Position, candidate: Candidate, draw: int) -> TurnView:
+    hero = pos.players[pos.player]
+    players = pos.players.copy()
+    hand = candidate.hand + [Tile(draw)]
+    players[pos.player] = replace(
+        hero, hand=hand, river=[*hero.river, River(candidate.tile)],
+        last_tedashi=candidate.tile if candidate.tile.uid != pos.draw else hero.last_tedashi,
+    )
+    wall = max(0, pos.live_count - 4)
+    uids = [tile.uid for tile in hand]
+    reach = set()
+    if wall >= 4 and pos.scores[pos.player] >= 1000 and all(not meld.native.opened for meld in hero.melds):
+        reach = set(check_riichi_candidates(uids))
+    actions = [Discard(uid, declare) for uid in uids for declare in ((False, True) if uid in reach else (False,))]
+    return TurnView.from_position(replace(pos, players=players, live_count=wall,
+                                          actions=actions, draw=draw, pending_tile=None))
+
+
+class _Search:
+    def __init__(self, model: PlanningModel, config: SearchConfig, objective: str, player: int, explain: bool):
+        self.model, self.config, self.objective = model, config, objective
+        self.player, self.explain = player, explain
+        self.evaluate = OutcomeValue(model.rank, objective, player)
+        self.deadline = None if config.budget_ms is None else perf_counter_ns() + int(config.budget_ms * 1e6)
+        self.nodes = self.pruned = 0
+        self.iterating = False
+        self._ron_scores: dict[tuple[Table, int], list] = {}
+        self._safe_scores: dict[tuple, tuple[float, float, dict[str, float]]] = {}
+
+    def run(self, view: TurnView) -> Plan:
+        actions, ready = self.order(view, 1)
+        depth = 1
+        self.iterating = True
+        for step in range(2, self.config.depth + 1):
+            try:
+                updated, _ = self.order(view, step, ordered=[entry.action for entry in actions])
+            except BudgetExpired:
+                break
+            actions, depth = updated, step
+        return Plan(actions, depth, self.nodes, self.pruned, ready)
+
+    def order(self, view: TurnView, depth: int, ordered: list[Discard] | None = None):
+        pos = view.game
+        table = Table.from_position(pos)
+        accepted = sum(1 << ((seat - pos.player) % 4) for seat, who in enumerate(pos.players) if who.riichi)
+        if ordered is None:
+            ordered = view.actions
+        tiles = [view.describe(action).tile for action in ordered]
+        ready, risk = self.model.threat.estimate(pos, tiles)
+        if self.config.riichi_only:
+            risk[:, [not who.riichi for who in pos.players]] = 0
+        immediate = self._ron_matrix(pos, table, accepted)
+        estimates = []
+        best = float("-inf")
+        for action, probs in zip(ordered, risk, strict=True):
+            self.nodes += 1
+            if self.iterating and (self.nodes > self.config.max_nodes or
+                                   self.deadline is not None and perf_counter_ns() > self.deadline):
+                raise BudgetExpired
+            node = self.assess(view, table, accepted, action, tuple(probs), immediate, depth, best)
+            if not node.pruned:
+                best = max(best, node.value)
+            estimates.append(node)
+
+        def sort_key(entry):
+            candidate = view.describe(entry.action)
+            return entry.pruned, -entry.value, candidate.distance, -candidate.ukeire, entry.action.riichi, entry.action.uid
+
+        return sorted(estimates, key=sort_key), tuple(map(float, ready))
+
+    def _ron_matrix(self, pos: Position, table: Table, accepted: int) -> list:
+        key = table, accepted
+        if key in self._ron_scores:
+            return self._ron_scores[key]
+        seats = [(self.player + offset) % 4 for offset in range(1, 4)]
+        options = {seat: self.model.events.ron_amounts(seat == pos.dealer, pos.players[seat].riichi)
+                   for seat in seats}
+        matrix = []
+        for mask in range(1, 8):
+            winners = [seat for i, seat in enumerate(seats) if (mask >> i) & 1]
+            settlements, weights = [], []
+            for samples in product(*(options[seat] for seat in winners)):
+                base, bonus, weight = [0] * 4, [0] * 4, 1.0
+                for (prob, points), seat in zip(samples, winners, strict=True):
+                    rel = (seat - self.player) % 4
+                    base[0] -= points
+                    base[rel] += points
+                    bonus[0] -= 300
+                    bonus[rel] += 300
+                    weight *= prob
+                receiver = (winners[0] - self.player) % 4
+                payment = Payment("win", receiver, pos.dealer in winners, tuple(base), tuple(bonus))
+                settlements.append(payment.apply(table, self.player, accepted, False))
+                weights.append(weight)
+            value = sum(prob * v for prob, v in zip(weights, self.evaluate.many(table, settlements), strict=True))
+            matrix.append((tuple(winners), value))
+        self._ron_scores[key] = matrix
+        return matrix
+
+    def _safe_value(self, table: Table, accepted: int, key: tuple, short: bool, declare: bool):
+        cache_key = table, accepted, self.model.events.key(key), short, declare
+        if cache_key in self._safe_scores:
+            return self._safe_scores[cache_key]
+        continuing, safe = self.model.events.safe(key, short, self.config.payment_samples)
+        outcomes = [payment.apply(table, self.player, accepted, declare) for _, payment in safe]
+        estimated = self.evaluate.many(table, outcomes)
+        value = sum(weight * score for (weight, _), score in zip(safe, estimated, strict=True))
+        events: Counter = Counter()
+        for weight, payment in safe:
+            events[payment.event] += weight
+        result = continuing, value, dict(events)
+        self._safe_scores[cache_key] = result
+        return result
+
+    def assess(self, view: TurnView, table: Table, accepted: int, action: Discard, risk: tuple,
+               immediate: list, depth: int, incumbent: float) -> ActionEstimate:
+        pos = view.game
+        hero = self.player
+        candidate = view.describe(action)
+        p_safe = 1.0
+        seats = [seat for seat in range(4) if seat != hero]
+        for seat in seats:
+            p_safe *= 1 - risk[seat]
+        p_ron = 1 - p_safe
+        terms = 0.0
+        for winners, value in immediate:
+            chance = 1.0
+            for seat in seats:
+                chance *= risk[seat] if seat in winners else 1 - risk[seat]
+            terms += chance * value
+
+        key = context(pos, candidate, action.riichi)
+        short = depth > 1 and not action.riichi and pos.live_count > 0
+        draws = _draws(pos, candidate, self.config.draw_samples) if short else []
+        continuing, safe_value, events = self._safe_value(table, accepted, key, bool(draws), action.riichi)
+        terms += p_safe * safe_value
+        branches = {event: p_safe * weight for event, weight in events.items()}
+        branches["hero_deal_in_immediate"] = p_ron
+        remaining = p_safe * continuing
+        branches["continue_to_next_discard"] = remaining
+        # 有界剪枝针对已构造好的近似分布。任何还未展开的子状态效用至多为 1.5。
+        prune = self.config.bounded_prune and not self.explain and self.objective == "rank"
+        for weight, draw in draws if remaining > 0 else ():
+            if prune and terms + 1.5 * remaining < incumbent - 1e-12:
+                self.pruned += 1
+                return ActionEstimate(action, terms + 1.5 * remaining, tuple(map(float, risk)),
+                                      float(p_ron), branches, True)
+            if self.nodes >= self.config.max_nodes or self.deadline is not None and perf_counter_ns() > self.deadline:
+                raise BudgetExpired
+            child = _next_view(pos, candidate, draw)
+            plan, _ = self.order(child, depth - 1)
+            mass = p_safe * continuing * weight
+            terms += mass * plan[0].value
+            remaining -= mass
+        return ActionEstimate(action, float(terms), tuple(map(float, risk)), float(p_ron), branches)
+
+
+class PlanningDiscard(DiscardPolicy):
+    """只负责主动弃牌。在 PostRiichi 之外使用时也遵守传入的合法动作集合。"""
+
+    def __init__(self, model: PlanningModel, config: SearchConfig | None = None, objective: str = "rank"):
+        self.model, self.config, self.objective = model, config or SearchConfig(), objective
+        self.last_plan: Plan | None = None
+
+    def plan(self, view: TurnView, *, explain: bool = False) -> Plan:
+        return _Search(self.model, self.config, self.objective, view.player, explain).run(view)
+
+    def choose(self, view: TurnView) -> Discard:
+        self.last_plan = self.plan(view)
+        return self.last_plan.actions[0].action
+
+
+def learned_post_riichi(checkpoint, *, depth: int = 1, budget_ms: float | None = None,
+                        objective: str = "rank") -> PostRiichi:
+    """用于 evaluation.mortal_duel 的策略工厂。"""
+    return PostRiichi(PlanningDiscard(PlanningModel.load(checkpoint),
+                                     SearchConfig(depth=depth, budget_ms=budget_ms), objective))

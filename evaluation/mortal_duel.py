@@ -58,18 +58,18 @@ def play(
     }
 
 
-def build_policy(factory: Callable[..., Policy], checkpoint: Path | None) -> Policy:
+def build_policy(factory: Callable[..., Policy], checkpoint: Path | None, **options) -> Policy:
     """无参 Torch 策略类直接读取 state_dict，其他权重格式交由自定义工厂处理。"""
     import torch
 
     if isinstance(factory, type) and issubclass(factory, torch.nn.Module):
-        model = factory()
+        model = factory(**options)
         if checkpoint is not None:
             model.load_state_dict(
                 torch.load(checkpoint, map_location="cpu", weights_only=True)
             )
         return model.eval()
-    return factory() if checkpoint is None else factory(checkpoint=checkpoint)
+    return factory(**options) if checkpoint is None else factory(checkpoint=checkpoint, **options)
 
 
 def main() -> None:
@@ -83,12 +83,19 @@ def main() -> None:
         help="加载 Torch 策略的 state_dict，或作为 checkpoint 参数传给工厂",
     )
     parser.add_argument("--output", type=Path, help="可选的 JSON 报告路径，默认只打印")
+    parser.add_argument("--policy-options", default="{}", help="传给策略工厂的 JSON 关键字参数")
     parser.add_argument("--games", type=int, default=4, help="半庄数。座位依次轮换")
     parser.add_argument("--start", type=int, default=18100)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     args = parser.parse_args()
     if args.games < 1 or args.start < 0:
         parser.error("半庄数需为正数，起始种子需非负")
+    try:
+        options = json.loads(args.policy_options)
+    except json.JSONDecodeError as exc:
+        parser.error(f"无法解析 --policy-options，{exc}")
+    if not isinstance(options, dict) or "checkpoint" in options:
+        parser.error("--policy-options 必须为 JSON 对象。权重路径使用 --checkpoint")
     module, _, name = args.policy.partition(":")
     if not module or not name.isidentifier():
         parser.error("--policy 需为 模块:名称，例如 decision:Greedy")
@@ -115,13 +122,14 @@ def main() -> None:
     for index in range(args.games):
         seed = args.start + index
         seat = index % 4
-        agent = build_policy(factory, args.checkpoint)
+        agent = build_policy(factory, args.checkpoint, **options)
         row = play(agent, seed=seed, hero_seat=seat, teacher=teacher)
         rows.append(row)
         print(json.dumps(row), flush=True)
     report = {
         "protocol": "受测策略对三家 Mortal S42。RiichiEnv 雀魂四麻半庄，逐场轮换座位。",
         "policy": args.policy,
+        "policy_options": options,
         "mortal_device": args.device,
         "model_sha256": model_hash,
         "games": rows,

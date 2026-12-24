@@ -6,6 +6,7 @@ TimedPolicy 记录分组所需的局况，后续符合条件的弃牌只增加�
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from time import perf_counter_ns
 
@@ -21,6 +22,9 @@ class TimedPolicy:
         self.agent = agent
         self.ms: list[float] = []
         self.post: list[dict | None] = []
+        self.post_ms: list[float] = []
+        self.planned_depths: Counter = Counter()
+        self.search_nodes = self.search_pruned = 0
         self._current = None
 
     def react(self, position: Position) -> Choice:
@@ -30,9 +34,16 @@ class TimedPolicy:
         if isinstance(action, Discard):
             view = TurnView.from_position(position)
             if view.post_riichi_choice:
+                self.post_ms.append(self.ms[-1])
                 if self._current is None:
                     self._current = {"tags": tags(view), "decisions": 0}
                 self._current["decisions"] += 1
+                strategy = getattr(self.agent, "strategy", None)
+                plan = getattr(strategy, "last_plan", None)
+                if plan is not None:
+                    self.planned_depths[plan.depth] += 1
+                    self.search_nodes += plan.nodes
+                    self.search_pruned += plan.pruned
         return action
 
     def on_hand_end(self, seat: int, score: int) -> None:
@@ -43,7 +54,8 @@ class TimedPolicy:
             callback(seat, score)
 
 
-def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero_seat: int = 0) -> dict:
+def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero_seat: int = 0,
+               detail: bool = False) -> dict:
     """其余三家按座位从小到大填入。每次传入新建的半庄和策略实例。"""
     if len(opponents) != 3 or hero_seat not in range(4):
         raise ValueError("需要三名对手，受测座位需为 0 到 3")
@@ -52,4 +64,8 @@ def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero
     agents.insert(hero_seat, hero)
     start_score = match.scores[hero_seat]
     match.play(agents)
-    return match_metrics(match, hero_seat, hero.ms, hero.post, start_score)
+    metrics = match_metrics(match, hero_seat, hero.ms, hero.post, start_score)
+    if detail:
+        metrics.update(post_ms=hero.post_ms, depths=dict(hero.planned_depths),
+                       nodes=hero.search_nodes, pruned=hero.search_pruned)
+    return metrics
