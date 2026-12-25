@@ -60,3 +60,13 @@ class OutcomeValue:
             predictions = self.model.predict(list(new.values())) @ RANK_UTILITY
             self._cache.update(zip(new, map(float, predictions), strict=True))
         return [self._cache[table, result] for result in results]
+
+    def current(self, table: Table) -> float:
+        """评估当前场况进入后续半庄的期望效用。
+
+        原生动作没有立即结算分支时，在线动作评估仍调用这个值作为全局场况
+        基线，再叠加动作后的局中价值。
+        """
+        if self.objective == "points":
+            return float(table.scores[self.player] / 1000)
+        return float(self.model.predict([rank_features(table, self.player)])[0] @ RANK_UTILITY)

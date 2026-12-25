@@ -332,6 +332,8 @@ class PlanningDiscard(DiscardPolicy):
         if action.action_type in (ActionType.RON, ActionType.TSUMO):
             return 1.5
         score = native_action_score(game, action)
+        global_value = OutcomeValue(self.model.rank, self.objective, game.player).current(
+            Table.from_position(game))
         if self.model.leaf is not None:
             view = TurnView.from_position(game)
             leaf = LeafFeatures(view)
@@ -343,8 +345,13 @@ class PlanningDiscard(DiscardPolicy):
             ready, _ = self.model.threat.estimate(game, [Tile(proxy)])
             chances = tuple(ready[(game.player + offset) % 4] for offset in (1, 2, 3))
             row = np.asarray([[*leaf.row(action), *chances]], dtype=np.float32)
-            score = float(self.model.leaf.values(row, self.objective,
-                                                Table.from_position(game).scores[game.player])[0])
+            leaf_value = float(self.model.leaf.values(
+                row, self.objective, Table.from_position(game).scores[game.player])[0])
+            if self.objective == "points":
+                leaf_value /= 1000
+            score = 0.8 * leaf_value + 0.2 * global_value
+        else:
+            score = global_value
         if self.model.action is not None:
             probability = float(self.model.action.predict(action_features(game, [action]))[0, 1])
             score += 0.12 * (np.log(np.clip(probability, 1e-5, 1.0)) + 2.0)
