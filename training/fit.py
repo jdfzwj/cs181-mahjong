@@ -10,7 +10,7 @@ import numpy as np
 
 from decision.events import EventTable
 from decision.actions import TOP3_ACTION_COLUMNS
-from decision.payment import PAYMENT_COLUMNS, PAYMENT_VALUES
+from decision.payment import PAYMENT_VALUES
 from decision.leaf import EVENTS
 from decision.model import PlanningModel, schema_v3
 from decision.predictors import load_predictor
