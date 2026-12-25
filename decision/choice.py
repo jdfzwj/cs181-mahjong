@@ -111,9 +111,13 @@ class HybridPostRiichi(DiscardPolicy):
             return self.planner.choose(view)
         self.last_plan = self.planner.plan(view)
         direct = self.choice.values(view)
-        lookup = {(entry.action.uid, entry.action.riichi): entry.value for entry in self.last_plan.actions}
-        plan_values = np.asarray([lookup.get((action.uid, action.riichi), -1e9)
-                                  for action in view.actions], dtype=float)
+        lookup = {(entry.action.uid, entry.action.riichi): (entry.value, entry.pruned)
+                  for entry in self.last_plan.actions}
+        plan_values = np.asarray([
+            -1e9 if lookup.get((action.uid, action.riichi), (-1e9, True))[1]
+            else lookup[(action.uid, action.riichi)][0]
+            for action in view.actions
+        ], dtype=float)
         combined = (1 - self.alpha) * _standardize(plan_values) + self.alpha * _standardize(direct)
         # 训练标签来自固定后续策略，存在分布外误差。学习器只在搜索认为相近的
         # 候选中排序，不能用一个异常预测把明显较差的搜索动作替换掉。

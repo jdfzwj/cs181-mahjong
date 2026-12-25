@@ -34,7 +34,7 @@ hero_tsumo, hero_ron, hero_deal, other_tsumo, sideways, draw, abort
 
 ## 在线接入
 
-`ChoiceModel` 加载训练产物并把每个合法弃牌编码成一行特征。`ChoicePostRiichi` 在对手立直后的主动决策点直接选预测 `value` 或 `net` 最高的动作，其他时机仍使用共同基线。`HybridPostRiichi` 同时运行 `PlanningDiscard`，把搜索价值和学习价值在当前候选集内标准化后混合。它保留 RiichiEnv 的合法动作、四家结算和有限前瞻，适合与纯 Greedy、纯搜索做配对消融。
+`ChoiceModel` 加载训练产物并把每个合法弃牌编码成一行特征。`ChoicePostRiichi` 在对手立直后的主动决策点直接选预测 `value` 或 `net` 最高的动作，其他时机仍使用共同基线。`HybridPostRiichi` 同时运行 `PlanningDiscard`，只在搜索价值相差不超过 0.02 的候选中把搜索价值和学习价值标准化后混合。这个安全门避免固定后续策略训练出的动作模型替换掉明显更差的搜索动作。它保留 RiichiEnv 的合法动作、四家结算和有限前瞻，适合与纯 Greedy、纯搜索做配对消融。
 
 可用以下策略名运行对照。
 
