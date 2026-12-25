@@ -12,7 +12,6 @@ import numpy as np
 
 from decision.leaf import BASE, EVENTS
 from replay.houou import REVISION, iter_games
-from replay.validation import load_validation
 
 from .samples import samples_from_game
 
@@ -25,8 +24,7 @@ def digest(path):
 
 
 def selection(args):
-    _, validation = load_validation(args.validation)
-    used = {g.deal for g, _ in validation}
+    used = set()
     limits = dict(zip(PARTS, (args.train, args.val, args.holdout), strict=True))
     files = sorted(args.parquet.glob("*.parquet"))
     found = Counter()
@@ -34,8 +32,8 @@ def selection(args):
         targets = {name: n * i // len(files) for name, n in limits.items()}
         groups = {name: [] for name in limits}
         for g in iter_games(file):
-            part = "holdout" if g.split == "test" else g.split
-            if g.policy_validation or g.deal in used or found[part] >= targets[part]:
+            part = g.split
+            if g.deal in used or found[part] >= targets[part]:
                 continue
             used.add(g.deal)
             found[part] += 1
@@ -95,7 +93,6 @@ def extract(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parquet", type=Path, default=Path("data/houou-6k"))
-    parser.add_argument("--validation", type=Path, default=Path("data/validation/houou-4800.jsonl.gz"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=18)
     parser.add_argument("--batch", type=int, default=160)
@@ -106,8 +103,7 @@ def main():
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=2, revision=REVISION, inputs={p.name: digest(p) for p in files},
-                  validation=digest(args.validation), features=BASE,
+    config = dict(version=3, revision=REVISION, inputs={p.name: digest(p) for p in files}, features=BASE,
                   splits=[args.train, args.val, args.holdout], batch=args.batch)
     header = args.output / "config.json"
     text = json.dumps(config, indent=2)

@@ -1,4 +1,4 @@
-# 立直后对手阵容评估
+# 策略验证 · 四种对手阵容
 
 ## 固定评估矩阵
 
@@ -17,7 +17,7 @@
 
 ## 上轮记录
 
-上轮采用相同的开局、触发条件和座次安排，每个组合各打了 96 场。下表的 Rank-D1 一列是本家使用自训模型的结果。上轮的配对差在同阵容、同种子、同席位及同对手次序内计算，95% 区间按种子重抽样。
+上轮采用相同的开局、触发条件和座次安排，每个组合各打了 96 场。下表的 Rank-D1 是 ECHO 当时的实验名。上轮的配对差在同阵容、同种子、同席位及同对手次序内计算，95% 区间按种子重抽样。
 
 ### 最终顺位
 
@@ -56,15 +56,14 @@ Rank-D1 每组接管约 44% 的小局，决策 P95 在 4.66 至 6.12 毫秒之�
 
 ## 运行入口
 
-在 WSL 通过 `--policy-loader` 传入本家模型加载器。评估进程各加载一次权重，加载器接受 `--checkpoint` 和 `--policy-options`，并返回无参工厂。工厂为每场创建一个实现 `react(position)` 的策略实例。接管时策略收到本家可见局面与合法弃牌、追立动作。Rank-D1、其他搜索配置以及同接口的后续训练模型均可接入四组评估。
+在 WSL 通过 `--policy-loader` 传入本家模型加载器。评估进程各加载一次权重，加载器接受 `--checkpoint` 和可选的 `--policy-options`，并返回无参工厂。工厂为每场创建一个实现 `react(position)` 的策略实例。接管时策略收到本家可见局面与合法弃牌、追立动作。
 
-以下命令使用首轮权重演示参数传递。上轮逐场结果位于 `data/lineups-r1/`。
+ECHO 使用一层前瞻，以期望最终顺位为目标。以下命令加载首轮权重，验证后续版本时可替换权重和输出目录。上轮逐场结果位于 `data/lineups-r1/`。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   CS181_FOREST=data/forest.so .venv/bin/python -m evaluation.lineups \
-  --policy-loader decision.planning:load_planning_factory \
+  --policy-loader decision.planning:load_echo_factory \
   --checkpoint data/r1-fit/planning.json.gz \
-  --policy-options '{"depth": 1, "objective": "rank"}' \
-  --root data/lineups/planning-r1
+  --root data/lineups/echo-r1
 ```

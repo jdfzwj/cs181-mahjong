@@ -53,7 +53,7 @@ def inspect(view: TurnView, points: PlanningDiscard, rank: PlanningDiscard) -> d
 
 
 def choose_case(args, points, rank):
-    logs = (log for log in iter_games(args.parquet) if log.split == "test")
+    logs = (log for log in iter_games(args.parquet) if log.split == "holdout")
     backup = None
     for number, log in enumerate(islice(logs, args.offset, args.offset + args.games), args.offset):
         decisions, _ = read_mjai(log.events, labels=False)

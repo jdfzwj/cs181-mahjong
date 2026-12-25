@@ -51,7 +51,7 @@ def compare(decisions: Iterable[Decision], left: Ranking, right: Ranking) -> dic
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parquet", type=Path, help="本地凤凰卓分片或目录")
-    parser.add_argument("--split", choices=("train", "val", "test"), default="val")
+    parser.add_argument("--split", choices=("train", "val", "holdout"), default="val")
     parser.add_argument("--limit", type=int, default=3, help="选定分区的半庄数上限")
     args = parser.parse_args()
     if args.limit < 1:

@@ -1,7 +1,7 @@
 """从本地 Parquet 分片或 Hugging Face 逐场读取天凤凤凰卓的四人有赤半庄。
 
 iter_games 用首局配牌、宝牌指示牌和起始点数生成指纹，按指纹去重。
-GameLog.split 用同一指纹固定划分训练、验证和测试集，比例约为 8∶1∶1。
+GameLog.split 用同一指纹固定划分 ML 训练、调参与留出集，比例约为 8∶1∶1。
 直接运行本模块会回放指定数量的半庄，报告弃牌样本数和回放失败的小局数。
 """
 
@@ -30,13 +30,12 @@ class GameLog:
 
     @property
     def split(self) -> str:
-        bucket = int(self.deal, 16) % 10
-        return "test" if bucket == 9 else "val" if bucket == 8 else "train"
+        return ml_split(self.deal)
 
-    @property
-    def policy_validation(self) -> bool:
-        """将 val 的一半留给整套决策策略，另一半用于子模型调参。"""
-        return int(self.deal, 16) % 20 == 18
+
+def ml_split(deal: str) -> str:
+    bucket = int(deal, 16) % 10
+    return "holdout" if bucket == 9 else "val" if bucket == 8 else "train"
 
 
 def _files(path: str | Path | None) -> tuple[list, Callable]:
@@ -101,47 +100,6 @@ def unique_games(rows: Iterable[dict]) -> Iterator[GameLog]:
 def iter_games(path: str | Path | None = None) -> Iterator[GameLog]:
     """默认按分片顺序在线读取。可用本地文件、目录或 HOUOU_PARQUET 离线读取。"""
     yield from unique_games(_rows(path or os.getenv("HOUOU_PARQUET")))
-
-
-def select_games(
-    train: int, val: int = 8, test: int = 4,
-    *, exclude: Iterable[str] = (), path: str | Path | None = None, shards: int = 1,
-    eligible: Callable[[GameLog], bool] | None = None,
-) -> tuple[list[GameLog], list[GameLog], list[GameLog]]:
-    """按固定分区取样，扩充训练集时不挪用验证、测试牌谱。"""
-    limits = {"train": train, "val": val, "test": test}
-    if min(limits.values()) < 0 or not sum(limits.values()) or shards < 1:
-        raise ValueError("样本数必须非负且总数大于零")
-    groups = {split: [] for split in limits}
-    blocked = set(exclude)
-    if shards == 1:
-        inputs = [iter_games(path)]
-    else:
-        files, opener = _files(path or os.getenv("HOUOU_PARQUET"))
-        count = min(len(files), shards)
-        files = [files[i * (len(files) - 1) // max(1, count - 1)] for i in range(count)]
-        inputs = [unique_games(_file_rows([file], opener)) for file in files]
-    for i, stream in enumerate(inputs, 1):
-        targets = {split: (i * limit) // len(inputs) for split, limit in limits.items()}
-        if all(len(groups[split]) == n for split, n in targets.items()):
-            continue
-        try:
-            for game in stream:
-                group = groups[game.split]
-                if game.game_id in blocked or game.deal in blocked or len(group) == targets[game.split]:
-                    continue
-                if eligible is not None and not eligible(game):
-                    continue
-                group.append(game)
-                blocked.add(game.deal)
-                if all(len(groups[split]) == n for split, n in targets.items()):
-                    break
-        finally:
-            stream.close()
-    sizes = {split: len(group) for split, group in groups.items()}
-    if sizes != limits:
-        raise ValueError(f"各分区可用场数 {sizes}，需要 {limits}")
-    return groups["train"], groups["val"], groups["test"]
 
 
 def main() -> None:

@@ -12,6 +12,7 @@ from decision.events import EventTable
 from decision.leaf import EVENTS
 from decision.model import PlanningModel, schema_v2
 from decision.predictors import load_predictor
+from replay.houou import ml_split
 from simulator.settlement import Payment
 
 from .extract import PARTS, digest
@@ -70,9 +71,7 @@ def main():
             stats.update(rec["stats"])
             counts.update(rec["counts"])
             for deal, _, source in rec["games"]:
-                bucket = int(deal, 16) % 20
-                expected = "train" if bucket % 10 < 8 else "val" if bucket == 8 else "holdout"
-                if deal in seen or bucket == 18 or expected != part:
+                if deal in seen or ml_split(deal) != part:
                     raise RuntimeError(f"分区污染 {deal}")
                 seen.add(deal)
                 sources[source] += 1

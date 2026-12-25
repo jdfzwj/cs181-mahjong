@@ -38,12 +38,6 @@ class MortalTeacher:
     def observe(self, obs: Observation, *, act: bool = True) -> dict | None:
         return self._feed(obs.player_id, obs.events, act)
 
-    def resume(self, prefix) -> None:
-        self.open()
-        for seat, events in enumerate(prefix):
-            if events and self._feed(seat, events, False) is not None:
-                raise RuntimeError("历史回放时 Mortal 意外出牌")
-
     def _feed(self, seat, events, act):
         reply = None
         if not self.history[seat]:

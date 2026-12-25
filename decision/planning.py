@@ -330,6 +330,11 @@ def load_planning_factory(checkpoint: str | Path, *, objective: str = "rank",
     return partial(PlanningDiscard, PlanningModel.load(checkpoint), config, objective)
 
 
+def load_echo_factory(checkpoint: str | Path) -> Callable[[], PlanningDiscard]:
+    """加载 ECHO，按一层前瞻和期望最终顺位选择弃牌。"""
+    return load_planning_factory(checkpoint, depth=1, objective="rank")
+
+
 def learned_post_riichi(checkpoint, *, depth: int = 1, budget_ms: float | None = 100.,
                         objective: str = "rank"):
     """提供带 Greedy 回退的整场策略，用于通用对战入口。"""

@@ -1,4 +1,4 @@
-"""按指定规则推进四人对局，默认使用雀魂半庄，凤凰卓续局使用天凤规则。
+"""按指定规则推进四人对局，默认使用雀魂半庄。
 
 Match 为每个需要行动的座位生成 Position，收齐同一时刻的选择后交给引擎裁决。
 策略用一个 Discard 同时指定立直和宣言牌，Match.step 将其拆为两步提交。
@@ -52,7 +52,6 @@ class Match:
             seed=seed, wall=wall, oya=kyoku % 4, round_wind=kyoku // 4, honba=honba, kyotaku=sticks, scores=scores,
         )
         self.hands: list[HandResult] = []
-        self.prefix = [[] for _ in range(4)]
         self._history = [PublicHistory() for _ in range(4)]
         self._prepare()
 
@@ -106,19 +105,6 @@ class Match:
             )
         if not self.positions:
             raise RuntimeError("RiichiEnv 未返回行动者")
-
-    def fork(self) -> Match:
-        """从当前行动点复制引擎供配对续局和离线标注。策略只接收 Position。"""
-        branch = object.__new__(Match)
-        branch.mode = self.mode
-        branch.env = self.env.clone()
-        branch.observations = self.observations
-        branch.positions = self.positions
-        branch._native = self._native
-        branch._history = self._history.copy()
-        branch.hands = []
-        branch.prefix = self.prefix
-        return branch
 
     def step(self, choices: dict[int, Choice]) -> HandResult | None:
         """同一次响应窗口的所有选择一并提交，优先级和多家荣和交给引擎。"""

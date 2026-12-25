@@ -11,15 +11,14 @@ from simulator import Choice, Discard, Match, Policy, Position
 
 
 class TakeoverSeat(MortalSeat):
-    """记录每局的接管点。若指定实验策略，仅替换本家的主动弃牌。"""
+    """在目标小局替换本家的主动弃牌，并记录接管点。"""
 
-    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None):
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy):
         super().__init__(match, teacher)
         self.agent = agent
         self.active = False
         self.times = []
         self.depths = []
-        self.threats = []
         self.triggered = 0
         self.first_prefix = None
 
@@ -31,7 +30,6 @@ class TakeoverSeat(MortalSeat):
         view = TurnView.from_position(position)
         if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
             return super().react(position)
-        chosen = None
         if any(isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
                for a in position.actions):
             chosen = super().react(position)
@@ -40,15 +38,13 @@ class TakeoverSeat(MortalSeat):
             if chosen.riichi:
                 # 宣言已送入会话，不能再用实验策略撤回。
                 return chosen
-        elif self.agent is not None:
+        else:
             self.teacher.observe(self.match.observations[seat], act=False)
         if not self.active:
             self.triggered += 1
             self.active = True
             if self.first_prefix is None:
                 self.first_prefix = list(self.match.env.mjai_log)
-        if self.agent is None:
-            return chosen if chosen is not None else super().react(position)
         begin = perf_counter_ns()
         action = self.agent.react(replace(position, actions=discards.copy()))
         self.times.append((perf_counter_ns() - begin) / 1e6)
@@ -57,7 +53,6 @@ class TakeoverSeat(MortalSeat):
         plan = getattr(self.agent, "last_plan", None)
         if plan:
             self.depths.append(plan.depth)
-        self.threats.append(position.history.accepted.bit_count())
         if action.riichi:
             self.teacher.declare(seat, act=False)
         return action

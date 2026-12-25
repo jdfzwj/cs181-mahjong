@@ -36,7 +36,7 @@ def main() -> None:
     groups = defaultdict(Counter)
     records = []
     failed = 0
-    source = (log for log in iter_games(args.parquet) if log.split == "test")
+    source = (log for log in iter_games(args.parquet) if log.split == "holdout")
     for log in islice(source, args.offset, args.offset + args.games):
         records.append(log.game_id)
         decisions, errors = read_mjai(log.events, labels=False)

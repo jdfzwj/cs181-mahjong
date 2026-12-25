@@ -1,4 +1,4 @@
-"""由指定模型接管本家弃牌，在相同 Mortal 开局下比较四种对手阵容。"""
+"""策略验证。由指定模型接管本家弃牌，在相同 Mortal 开局下打四种对手阵容。"""
 
 import argparse
 from itertools import permutations
@@ -14,12 +14,11 @@ from opponents.baselines import Greedy
 from opponents.mortal import MortalSeat, MortalTeacher
 from opponents.mortal_batch import Client, parallel
 from opponents.top3 import Top3
-from simulator import Discard, Match, Policy
+from simulator import Match, Policy
 
 from .benchmark import play_match
 from .metrics import interval, timing
 from .policies import policy_options, resolve_factory
-from .reports import save
 from .takeover import SwitchingOpponent, TakeoverSeat
 
 LINEUPS = {
@@ -29,6 +28,12 @@ LINEUPS = {
     "mixed": ("Mortal", "Top3", "Greedy"),
 }
 MIXED_ORDERS = tuple(permutations(LINEUPS["mixed"]))
+
+
+def save(path: Path, data: dict) -> None:
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False))
+    tmp.replace(path)
 
 
 def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
