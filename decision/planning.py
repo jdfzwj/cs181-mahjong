@@ -38,8 +38,6 @@ class SearchConfig:
     max_nodes: int = 1400
     budget_ms: float | None = 100.
     bounded_prune: bool = True
-    riichi_only: bool = False
-    use_leaf: bool = True
 
     def __post_init__(self):
         if not 1 <= self.depth <= 3 or min(self.payment_samples, self.draw_samples, self.max_nodes) < 1:
@@ -153,17 +151,12 @@ class _Search:
         if view not in self._predictions:
             tiles = [view.describe(action).tile for action in view.actions]
             ready, risk = self.model.threat.estimate(pos, tiles)
-            if self.config.riichi_only:
-                mask = [not who.riichi for who in pos.players]
-                risk[:, mask] = 0
-                ready[mask] = 0
             leaf = self.model.leaf
             values = events = [None] * len(tiles)
             expand = depth > 1 or (not self.iterating and self.config.depth > 1)
-            if leaf and (self.config.use_leaf or expand):
+            if leaf is not None:
                 x = LeafFeatures(view).matrix(view.actions, ready)
-                if self.config.use_leaf:
-                    values = leaf.values(x, self.objective, table.scores[self.player])
+                values = leaf.values(x, self.objective, table.scores[self.player])
                 if expand:
                     events = leaf.event.predict(x)
             self._predictions[view] = ready, dict(zip(view.actions, zip(risk, values, events, strict=True), strict=True))

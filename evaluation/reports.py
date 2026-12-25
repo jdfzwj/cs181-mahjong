@@ -58,9 +58,9 @@ def validation(rows, names, full):
         }
         result["policies"][name] = stats
 
-    comparisons = [(n, control) for n in names[1:] for control in names[:3] if n != control]
-    comparisons += [("Rank-D1", "Points-D1"), ("Rank-D2", "Rank-D1"),
-                    ("Rank-D2", "Rank-D2-RiichiOnly"), ("Rank-D2", "Rank-D2-NoLeaf")]
+    comparisons = [(n, "Mortal") for n in names[1:]]
+    comparisons += [(n, "Greedy") for n in names[2:]]
+    comparisons += [("Rank-D1", "Points-D1"), ("Rank-D2", "Rank-D1")]
     for n, base in comparisons:
         diff = {k: columns[n][k] - columns[base][k] for k in fields}
         paired = {k: interval(col, weights, deals) for k, col in diff.items()}
@@ -68,7 +68,7 @@ def validation(rows, names, full):
             paired["estimate_error"] = interval(diff["estimated"] + diff["rank"], weights, deals)
             paired["rank_changed"] = int(np.count_nonzero(diff["rank"]))
         result["comparisons"][n + "/" + base] = paired
-    for n in names[3:]:
+    for n in names[2:]:
         field = "rank" if full else "net"
         diff = columns[n][field] - columns["Mortal"][field]
         for i in np.argsort(-diff if full else diff)[:3]:

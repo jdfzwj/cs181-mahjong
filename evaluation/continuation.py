@@ -8,7 +8,6 @@ from riichienv import GameRule
 from riichienv.convert import tid_to_mjai
 
 from decision import Greedy, TurnView
-from decision.guarded import GuardedDiscard
 from decision.hanchan import RANK_UTILITY, Table, ranks
 from decision.planning import PlanningDiscard, SearchConfig
 from simulator import Discard, Match
@@ -16,8 +15,7 @@ from simulator import Discard, Match
 from .mortal_duel import MortalSeat, TakeoverSeat
 from .slices import tags
 
-POLICIES = ("Mortal", "Greedy", "GuardedDiscard", "Points-D1", "Rank-D1", "Rank-D2",
-            "Rank-D2-RiichiOnly", "Rank-D2-NoLeaf")
+POLICIES = ("Mortal", "Greedy", "Points-D1", "Rank-D1", "Rank-D2")
 
 
 def strategy(name, model):
@@ -25,12 +23,9 @@ def strategy(name, model):
         return None
     if name == "Greedy":
         return Greedy()
-    if name == "GuardedDiscard":
-        return GuardedDiscard()
     if name not in POLICIES:
         raise ValueError(name)
-    config = SearchConfig(depth=2 if "D2" in name else 1, riichi_only=name.endswith("RiichiOnly"),
-                          use_leaf=not name.endswith("NoLeaf"))
+    config = SearchConfig(depth=2 if name == "Rank-D2" else 1)
     return PlanningDiscard(model, config, "points" if name == "Points-D1" else "rank")
 
 
