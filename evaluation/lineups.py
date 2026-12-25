@@ -32,7 +32,7 @@ def save(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
-def initialize(endpoints, policy_loader, checkpoint, options, top3_checkpoint, top3_actions, directory):
+def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
     global TEACHER, MAKE_HERO, TOP3, DIRECTORY
     loader = resolve_factory(policy_loader)
     if checkpoint is not None:
@@ -42,7 +42,7 @@ def initialize(endpoints, policy_loader, checkpoint, options, top3_checkpoint, t
         raise TypeError("本家策略加载器必须返回一个无参策略工厂")
     TEACHER = MortalTeacher()
     TEACHER._engine = Client(endpoints.get())
-    TOP3, DIRECTORY = Top3.load(top3_checkpoint, top3_actions), directory
+    TOP3, DIRECTORY = top3, directory
 
 
 def opponent_order(index, seat):
@@ -186,7 +186,8 @@ def main():
     print(f"剩余 {len(todo)} / {len(jobs)} 个种子", flush=True)
     if todo:
         started = monotonic()
-        worker_args = (args.policy_loader, args.checkpoint, options, args.top3, args.top3_actions, directory)
+        worker_args = (args.policy_loader, args.checkpoint, options,
+                       Top3.load(args.top3, args.top3_actions), directory)
         work = parallel(todo, run_seed, initialize,
                         worker_args, args.workers, args.device)
         for i, seed in enumerate(work, 1):
