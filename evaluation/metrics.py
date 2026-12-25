@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from decision.state import TurnView
+from riichienv import calculate_shanten
 from simulator import Match
 
 
@@ -109,7 +110,8 @@ def tags(view: TurnView) -> dict[str, str]:
     order = sorted(range(4), key=lambda i: (-scores[i], i))
     gap = scores[seat] - max(score for i, score in enumerate(scores) if i != seat)
     threats = sum(who.riichi for i, who in enumerate(game.players) if i != seat)
-    best = min(view.describe(a).distance for a in view.actions)
+    best = (min(view.describe(a).distance for a in view.actions)
+            if view.actions else calculate_shanten([tile.uid for tile in game.players[seat].hand]))
     return {
         "局次": ("东一二", "东三四", "南一二", "南三四", "延长局")[min(game.kyoku // 2, 4)],
         "顺位": f"第{order.index(seat) + 1}",

@@ -37,19 +37,18 @@ class TimedPolicy:
             else:
                 name = str(action.action_type).split(".")[-1].lower()
             self.action_types[name] += 1
-        if isinstance(action, Discard):
+        if getattr(self.agent, "active", False):
             view = TurnView.from_position(position)
-            if view.post_riichi_choice:
-                self.post_ms.append(self.ms[-1])
-                if self._current is None:
-                    self._current = {"tags": tags(view), "decisions": 0}
-                self._current["decisions"] += 1
-                strategy = getattr(self.agent, "strategy", None)
-                plan = getattr(strategy, "last_plan", None)
-                if plan is not None:
-                    self.planned_depths[plan.depth] += 1
-                    self.search_nodes += plan.nodes
-                    self.search_pruned += plan.pruned
+            self.post_ms.append(self.ms[-1])
+            if self._current is None:
+                self._current = {"tags": tags(view), "decisions": 0}
+            self._current["decisions"] += 1
+            strategy = getattr(self.agent, "agent", None)
+            plan = getattr(strategy, "last_plan", None)
+            if plan is not None:
+                self.planned_depths[plan.depth] += 1
+                self.search_nodes += plan.nodes
+                self.search_pruned += plan.pruned
         return action
 
     def on_hand_end(self, seat: int, score: int) -> None:
