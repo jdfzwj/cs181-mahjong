@@ -132,6 +132,11 @@ class ProjectedClasses:
 
     def predict(self, x) -> np.ndarray:
         probabilities = self.model.predict(x)
+        if len(self.labels) == 1:
+            shape = probabilities.shape[:-1]
+            output = np.zeros((*shape, self.classes), dtype=np.float64)
+            output[..., self.labels[0]] = 1.0
+            return output
         output = np.zeros((*probabilities.shape[:-1], self.classes), dtype=np.float64)
         output[..., self.labels] = probabilities
         return output

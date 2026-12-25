@@ -155,7 +155,11 @@ def train(paths, name, classes, *, rounds, block_size):
         check = load_predictor(tree, d, classes).predict(x[:500])
         if classes:
             expected = np.zeros_like(check)
-            expected[:, estimator.classes_] = estimator.predict_proba(x[:500])
+            probabilities = estimator.predict_proba(x[:500])
+            if len(estimator.classes_) == 1:
+                expected[:, estimator.classes_[0]] = 1.0
+            else:
+                expected[:, estimator.classes_] = probabilities
         else:
             expected = estimator.predict(x[:500])
         if not np.allclose(check, expected, atol=1e-5):
