@@ -151,7 +151,10 @@ def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) 
     for choice in choices:
         if not isinstance(choice, Action):
             continue
-        if _normal_event(json.loads(choice.to_mjai())) == target:
+        candidate = _normal_event(json.loads(choice.to_mjai()))
+        if kind in ("ankan", "kakan") and "pai" not in target:
+            candidate.pop("pai", None)
+        if candidate == target:
             candidates.append(choice)
     if not candidates and kind == "hora":
         expected = ActionType.TSUMO if event.get("target") == event.get("actor") else ActionType.RON
