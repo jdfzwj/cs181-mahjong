@@ -10,16 +10,17 @@ from time import monotonic
 import numpy as np
 from riichienv import GameRule
 
-from Mortal.mortal import MortalTeacher
-from decision import Greedy
+from opponents.baselines import Greedy
+from opponents.mortal import MortalSeat, MortalTeacher
+from opponents.mortal_batch import Client, parallel
+from opponents.top3 import Top3
 from simulator import Discard, Match, Policy
 
-from .batched import Client, parallel
 from .benchmark import play_match
-from .mortal_duel import MortalSeat, TakeoverSeat
+from .metrics import interval, timing
 from .policies import policy_options, resolve_factory
-from .reports import interval, save, timing
-from .top3 import Top3
+from .reports import save
+from .takeover import SwitchingOpponent, TakeoverSeat
 
 LINEUPS = {
     "mortal": ("Mortal",) * 3,
@@ -28,24 +29,6 @@ LINEUPS = {
     "mixed": ("Mortal", "Top3", "Greedy"),
 }
 MIXED_ORDERS = tuple(permutations(LINEUPS["mixed"]))
-
-
-class SwitchingOpponent(MortalSeat):
-    """本家接管后改用指定对手策略，同时持续同步本席的 Mortal 会话。"""
-
-    def __init__(self, match, teacher, hero, agent):
-        super().__init__(match, teacher)
-        self.hero, self.agent = hero, agent
-
-    def react(self, position):
-        if not self.hero.active:
-            return super().react(position)
-        seat = position.player
-        self.teacher.observe(self.match.observations[seat], act=False)
-        action = self.agent.react(position)
-        if isinstance(action, Discard) and action.riichi:
-            self.teacher.declare(seat, act=False)
-        return action
 
 
 def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):

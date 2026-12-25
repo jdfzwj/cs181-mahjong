@@ -10,11 +10,10 @@ from collections import Counter
 from collections.abc import Sequence
 from time import perf_counter_ns
 
-from decision import TurnView
+from decision.state import TurnView
 from simulator import Choice, Discard, Match, Policy, Position
 
-from .metrics import match_metrics
-from .slices import tags
+from .metrics import match_metrics, tags
 
 
 class TimedPolicy:

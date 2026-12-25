@@ -8,11 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .events import EventModel
-from .hanchan import RANK_FEATURES
-from .probability import Logistic
 from .leaf import LeafModel, FEATURES, EVENTS
-from .predictors import load_predictor
+from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
+from .value import RANK_FEATURES
 
 VERSION = 1
 
@@ -28,7 +27,7 @@ def open_model(path: Path, mode: str):
 @dataclass(frozen=True)
 class PlanningModel:
     threat: ThreatModel
-    rank: Logistic
+    rank: Predictor
     events: EventModel
     leaf: LeafModel | None = None
 

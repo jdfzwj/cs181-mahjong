@@ -130,4 +130,4 @@ A 共评估 27,621 个接管点，其中 27,616 局调用了接管策略，其�
 
 WSL 上的 `data/validation/houou-4800.jsonl.gz` 保存真人验证样本，`data/r1-fit/metrics.json` 保存模型选型与校准分箱，`data/r1-fit/planning.json.gz` 是本轮权重。`data/round-one/{a,b,test}/` 保存逐场对局与报告。
 
-现行评价入口为 `python -m evaluation.round_one`，阶段参数依次为 `a`、`b`、`test`。精确复跑本页的三项历史对照时，使用归档的首轮代码与同一批样本。新实验使用单独的输出目录。
+现行评价入口为 `python -m evaluation.validate`，阶段参数依次为 `a`、`b`、`test`。精确复跑本页的三项历史对照时，使用归档的首轮代码与同一批样本。新实验使用单独的输出目录。

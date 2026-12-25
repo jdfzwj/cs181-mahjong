@@ -1,6 +1,6 @@
 """逐家估计听牌以及在听牌条件下可以荣和候选牌的概率。
 
-训练和推理共用这里的可见特征。对手暗手只在 replay 中用于生成监督标签。
+训练和推理共用这里的可见特征。训练采样用对手暗手生成监督标签。
 自己的弃牌形成的振听为确定约束，其他安全信息交给概率估计处理。
 """
 
@@ -10,10 +10,10 @@ from math import log1p
 
 import numpy as np
 
-from riichi.tiles import Tile, is_terminal_or_honor, next_dora
+from simulator.rules.tiles import Tile, is_terminal_or_honor, next_dora
 from simulator import Position
 
-from .probability import Logistic
+from .predictors import Predictor
 
 SEAT_FEATURES = (
     "live", "late", "discards", "opened", "opened_late", "concealed_kan", "edge_early", "edge_recent",
@@ -112,7 +112,7 @@ class ThreatFeatures:
 
 
 class ThreatModel:
-    def __init__(self, tenpai: Logistic, ron: Logistic):
+    def __init__(self, tenpai: Predictor, ron: Predictor):
         self.tenpai, self.ron = tenpai, ron
 
     def estimate(self, pos: Position, tiles: list[Tile]) -> tuple[np.ndarray, np.ndarray]:

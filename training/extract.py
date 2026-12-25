@@ -11,9 +11,10 @@ from pathlib import Path
 import numpy as np
 
 from decision.leaf import BASE, EVENTS
-from replay.defense import samples_from_game
 from replay.houou import REVISION, iter_games
 from replay.validation import load_validation
+
+from .samples import samples_from_game
 
 PARTS = ("train", "val", "holdout")
 

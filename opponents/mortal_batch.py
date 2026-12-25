@@ -72,7 +72,7 @@ class Graph:
 
 
 def serve(pipes, device, batch, ready):
-    from Mortal.mortal import MortalTeacher
+    from .mortal import MortalTeacher
     import torch
 
     try:

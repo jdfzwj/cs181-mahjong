@@ -7,13 +7,16 @@ from time import perf_counter_ns
 from riichienv import GameRule
 from riichienv.convert import tid_to_mjai
 
-from decision import Greedy, TurnView
-from decision.hanchan import RANK_UTILITY, Table, ranks
+from decision.state import TurnView
+from decision.value import RANK_UTILITY, rank_features
 from decision.planning import PlanningDiscard, SearchConfig
+from opponents.baselines import Greedy
+from opponents.mortal import MortalSeat
 from simulator import Discard, Match
+from simulator.settlement import Table, ranks
 
-from .mortal_duel import MortalSeat, TakeoverSeat
-from .slices import tags
+from .metrics import tags
+from .takeover import TakeoverSeat
 
 POLICIES = ("Mortal", "Greedy", "Points-D1", "Rank-D1", "Rank-D2")
 
@@ -36,7 +39,7 @@ def config(name, model):
 
 
 def value(table, seat, model):
-    return float(model.rank.predict([table.rank_features(seat)])[0] @ RANK_UTILITY)
+    return float(model.rank.predict([rank_features(table, seat)])[0] @ RANK_UTILITY)
 
 
 def finish(match, teacher, seat, seed, walls, cache):

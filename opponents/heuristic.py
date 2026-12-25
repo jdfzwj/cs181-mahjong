@@ -1,19 +1,51 @@
-"""估算候选弃牌未放铳时，本家继续进攻能获得多少点。
-
-弃牌后已听牌时，attack_value 用剩余摸牌次数、有效待牌枚数和最高荣和点数估算收益。
-未听牌时只向前看一次摸牌，按各牌种的未见枚数加权。
-摸后能听牌就比较不同弃牌的收益，仍未听牌则按向听数给分。
-"""
+"""用手写攻防估值排序弃牌，供牌谱一致率诊断。"""
 
 from __future__ import annotations
 
-from riichi.scoring import extra_uid, score_win, waits
-from riichi.shanten import shanten
-from riichi.tiles import Tile, counts_of
-from riichi.ukeire import remaining_counts
+from decision.policy import DiscardPolicy
+from decision.state import TurnView
 from simulator import Discard, Position
+from simulator.rules.scoring import extra_uid, ron_yaku, score_win, waits
+from simulator.rules.shanten import shanten
+from simulator.rules.tiles import Tile, counts_of
+from simulator.rules.ukeire import remaining_counts
 
-from .state import TurnView
+from .risk import RiskModel
+
+
+class Expectimax(DiscardPolicy):
+    """按局内期望点数排序，面对立直且已有荣和役时跳过追立。"""
+
+    def rank(self, view: TurnView) -> list[Discard]:
+        evaluator = ActionEvaluator(view)
+        candidates = []
+        for action in view.actions:
+            if action.riichi and view.facing_riichi:
+                candidate = view.describe(action)
+                if candidate.distance <= 0 and ron_yaku(view.game, candidate.hand, False):
+                    continue
+            candidates.append(action)
+        return sorted(candidates, key=lambda a: (-evaluator.value(a), view.kind(a)))
+
+    def choose(self, view: TurnView) -> Discard:
+        return self.rank(view)[0]
+
+
+class ActionEvaluator:
+    def __init__(self, view: TurnView):
+        self.view = view
+        self.risk = RiskModel(view.game)
+        self._values: dict[tuple[int, bool, bool], float] = {}
+
+    def value(self, action: Discard) -> float:
+        tile = self.view.describe(action).tile
+        key = tile.kind, tile.aka, action.riichi
+        if key not in self._values:
+            risk = self.risk.estimate(tile.kind)
+            attack = attack_value(self.view, action)
+            # loss 已按放铳概率加权。只有未放铳时才计入后续进攻收益。
+            self._values[key] = (1 - risk.probability) * attack - risk.loss
+        return self._values[key]
 
 
 def attack_value(view: TurnView, action: Discard) -> float:

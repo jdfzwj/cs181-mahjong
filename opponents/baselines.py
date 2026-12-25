@@ -1,0 +1,85 @@
+"""用于对照的牌效、牌谱先验与随机策略。"""
+
+from __future__ import annotations
+
+import random
+
+from decision.policy import DiscardPolicy
+from decision.state import TurnView
+from simulator import Choice, Discard, Position
+from simulator.rules.scoring import ron_yaku
+from simulator.rules.tiles import Tile
+
+from .risk import RiskModel
+
+
+class DiscardPrior(DiscardPolicy):
+    """队友的四项冻结先验。现物按至少一家立直家的牌河判定。"""
+
+    def rank(self, view: TurnView) -> list[Discard]:
+        safe = {
+            item.tile.kind
+            for seat, who in enumerate(view.game.players) if seat != view.player and who.riichi
+            for item in who.river
+        }
+        draw = Tile(view.game.draw) if view.game.draw is not None else None
+
+        def score(action: Discard) -> float:
+            candidate = view.describe(action)
+            tile = candidate.tile
+            drawn = draw is not None and (tile.kind, tile.aka) == (draw.kind, draw.aka)
+            return (
+                -9 * candidate.distance + 0.15 * (candidate.ukeire / 10)
+                + 4 * (tile.kind in safe) + 2 * drawn
+            )
+
+        # 同分时优先普通弃牌，再按牌号排序，避免依赖牌谱的动作顺序。
+        return sorted(view.actions, key=lambda a: (-score(a), a.riichi, a.uid))
+
+    def choose(self, view: TurnView) -> Discard:
+        return self.rank(view)[0]
+
+
+class RandomPolicy:
+    def __init__(self, seed: int | None = None):
+        self.rng = random.Random(seed)
+
+    def react(self, game: Position) -> Choice:
+        return self.rng.choice(game.actions)
+
+
+class Greedy(DiscardPolicy):
+    """优先降低向听，再最大化有效进张。牌效相同时沿用原有风险判定。"""
+
+    def choose(self, view: TurnView) -> Discard:
+        plain = [a for a in view.actions if not a.riichi]
+        distance = min(view.describe(a).distance for a in plain)
+        candidates = [a for a in plain if view.describe(a).distance == distance]
+        best_count = max(view.describe(a).ukeire for a in candidates)
+        tied = [a for a in candidates if view.describe(a).ukeire == best_count]
+        if len(tied) == 1:
+            best = tied[0]
+        else:
+            risk = RiskModel(view.game)
+            best = min(tied, key=lambda a: (risk.estimate(view.kind(a)).loss, view.kind(a), a.uid))
+        riichi = Discard(best.uid, riichi=True)
+        if riichi in view.actions and not ron_yaku(view.game, view.describe(best).hand, False):
+            return riichi
+        return best
+
+
+class PostRiichi(DiscardPolicy):
+    """仅在对手已立直且本家仍能选择弃牌时切换策略。"""
+
+    def __init__(self, strategy: DiscardPolicy | None = None):
+        self.baseline = Greedy()
+        if strategy is None:
+            from .heuristic import Expectimax
+
+            strategy = Expectimax()
+        self.strategy = strategy
+
+    def choose(self, view: TurnView) -> Discard:
+        if not view.post_riichi_choice:
+            return self.baseline.choose(view)
+        return self.strategy.choose(view)

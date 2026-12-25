@@ -1,92 +1,22 @@
-"""从凤凰卓第一家立直成立时随机选定一名对手，恢复到其首次主动弃牌。
-
-只固定接管前的配牌、摸牌和已经翻开的指示牌。未揭示的牌重新洗入牌山，
-再用正常的引擎动作重演前缀，保留鸣牌、振听、立直棒和公开历史。
-"""
+"""重放 MJAI 前缀，保留已知配牌、摸牌和宝牌，重新采样未见牌山。"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import random
-from collections import Counter, defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections import defaultdict
 
 from riichienv import Action, ActionType, GameRule
 from riichienv.convert import tid_to_mjai
 
-from decision import TurnView
-from decision.hanchan import Table
 from simulator import Discard, Match, Position
+from simulator.settlement import Table
 
-from .houou import GameLog
 from .settlement import start_table
-from .tenhou import ParseError, iter_hands
+from .tenhou import ParseError
 
 CALLS = {"chi", "pon", "daiminkan"}
 KANS = {"ankan", "kakan", "daiminkan"}
-
-
-@dataclass
-class Scenario:
-    index: int
-    seat: int
-    declarer: int
-    seed: int
-    match: Match
-
-    def descriptor(self) -> dict:
-        return {"hand": self.index, "seat": self.seat, "declarer": self.declarer, "wall_seed": self.seed}
-
-
-def scenarios(game: GameLog, seed: int, counts: Counter) -> Iterator[Scenario]:
-    """每小局最多一次，不按结算、手牌好坏或之后是否追立筛选。"""
-    for index, events in enumerate(iter_hands(game.events)):
-        counts["hands"] += 1
-        first = next((i for i, e in enumerate(events) if e["type"] == "reach_accepted"), None)
-        if first is None:
-            counts["no_riichi"] += 1
-            continue
-        counts["with_riichi"] += 1
-        key = f"{seed}/{game.deal}/{index}".encode()
-        rng = random.Random(hashlib.blake2b(key, digest_size=16).digest())
-        declarer = events[first]["actor"]
-        seat = (declarer + rng.randint(1, 3)) % 4
-        wall_seed = rng.getrandbits(63)
-        for i in range(first + 1, len(events)):
-            event = events[i]
-            if event["type"] == "reach_accepted":
-                counts["second_riichi"] += 1
-                break
-            if event["type"] in ("hora", "ryukyoku", "end_kyoku"):
-                counts["ended_before_turn"] += 1
-                break
-            if event.get("actor") != seat or event["type"] not in ("tsumo", "chi", "pon"):
-                continue
-            try:
-                match = restore(events[:i + 1], wall_seed)
-                if set(match.positions) != {seat}:
-                    raise ParseError("行动座位不符")
-                pos = match.positions[seat]
-                if pos.history.accepted != 1 << declarer or not pos.players[declarer].riichi:
-                    raise ParseError("立直状态不符")
-                scores = events[0]["scores"].copy()
-                scores[declarer] -= 1000
-                if pos.scores != scores or pos.sticks != events[0]["kyotaku"] + 1:
-                    raise ParseError("立直棒结算不符")
-                if not TurnView.from_position(pos).post_riichi_choice or any(
-                    isinstance(a, Action) and a.action_type == ActionType.TSUMO for a in pos.actions
-                ):
-                    counts["no_choice"] += 1
-                    break
-            except ParseError as error:
-                counts["invalid_prefix"] += 1
-                counts[f"error/{error}"] += 1
-                break
-            counts["scenarios"] += 1
-            yield Scenario(index, seat, declarer, wall_seed, match)
-            break
 
 
 def _wall(events: list[dict], seed: int) -> list[int]:

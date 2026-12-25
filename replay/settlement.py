@@ -5,9 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 
-from decision.events import Payment
-from decision.hanchan import Settlement, Table
 from simulator import Position
+from simulator.settlement import Payment, Settlement, Table
 
 from .tenhou import ParseError
 

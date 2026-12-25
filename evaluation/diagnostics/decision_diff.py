@@ -18,7 +18,7 @@ from decision.state import TurnView
 from replay.houou import iter_games
 from replay.tenhou import read_mjai
 
-from .slices import tags
+from ..metrics import tags
 
 
 def main() -> None:

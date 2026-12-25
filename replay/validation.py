@@ -1,18 +1,10 @@
-"""冻结凤凰卓策略验证集。每行保留完整半庄及可复现的单家立直接管清单。"""
+"""读取冻结的天凤策略验证集。"""
 
-from __future__ import annotations
-
-import argparse
 import gzip
 import json
-from collections import Counter
-from dataclasses import asdict
 from pathlib import Path
 
-from .houou import REPO, REVISION, GameLog, select_games
-from .settlement import settle_hand, start_table
-from .takeover import scenarios
-from .tenhou import ParseError, iter_hands
+from .houou import GameLog
 
 VERSION = 1
 
@@ -33,77 +25,3 @@ def load_validation(path: Path) -> tuple[dict, list[tuple[GameLog, list[dict]]]]
     if len(games) != header["games"] or sum(len(items) for _, items in games) != header["counts"]["scenarios"]:
         raise ValueError("验证集场次或接管点数量不符")
     return header, games
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--parquet", type=Path)
-    parser.add_argument("--games", type=int, default=240)
-    parser.add_argument("--shards", type=int, default=6)
-    parser.add_argument("--seed", type=int, default=181)
-    parser.add_argument("--exclude-report", type=Path, nargs="+", default=[],
-                        help="排除旧版 training.fit 报告中所有已用半庄")
-    parser.add_argument("--deals", type=Path, help="按已有场次清单重建验证集")
-    args = parser.parse_args()
-    if min(args.games, args.shards) < 1 or args.output.exists():
-        parser.error("需要正数场次、分片数和新输出路径")
-    expected = None
-    if args.deals:
-        expected = args.deals.read_text().splitlines()
-        if args.exclude_report or len(expected) != args.games or len(set(expected)) != args.games:
-            parser.error("场次清单须包含指定数量的不同半庄，并单独使用")
-    wanted = set(expected or ())
-    exclude = set()
-    for path in args.exclude_report:
-        report = json.loads(path.read_text(encoding="utf-8"))
-        for part in ("train_stats", "validation", "test"):
-            for game_id, fingerprint in report[part]["manifest"]:
-                exclude.update((game_id, fingerprint))
-    starts = {}
-    counts, skipped = Counter(), Counter()
-
-    def eligible(game: GameLog) -> bool:
-        if not game.policy_validation or (wanted and game.deal not in wanted):
-            return False
-        stats = Counter()
-        try:
-            hands = list(iter_hands(game.events))
-            tables = [start_table(hand[0]) for hand in hands]
-            if not tables or tables[0].kyoku != 0 or tables[0].honba:
-                raise ParseError("缺少东一局")
-            for i, hand in enumerate(hands):
-                settle_hand(hand, tables[i + 1] if i + 1 < len(tables) else None)
-            items = [s.descriptor() for s in scenarios(game, args.seed, stats)]
-        except (ParseError, ValueError, KeyError):
-            skipped["invalid_game"] += 1
-            return False
-        if not items or stats["invalid_prefix"]:
-            skipped["invalid_prefix" if stats["invalid_prefix"] else "no_scenario"] += 1
-            return False
-        starts[game.deal] = items
-        counts.update(stats)
-        return True
-
-    _, games, _ = select_games(0, args.games, 0, path=args.parquet, shards=args.shards,
-                               exclude=exclude, eligible=eligible)
-    if expected is not None:
-        selected = {g.deal: g for g in games}
-        games = [selected[deal] for deal in expected]
-    header = {
-        "version": VERSION, "dataset": REPO, "revision": REVISION if not args.parquet else None,
-        "games": len(games), "seed": args.seed, "shards": args.shards, "counts": counts,
-        "excluded_reports": [p.name for p in args.exclude_report], "skipped_games": skipped,
-        "sources": Counter(g.source for g in games),
-    }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(args.output, "xt", encoding="utf-8") as stream:
-        print(json.dumps(header), file=stream)
-        for game in games:
-            print(json.dumps({"game": asdict(game), "starts": starts[game.deal]}), file=stream)
-    print(json.dumps(header, ensure_ascii=False))
-    print(args.output)
-
-
-if __name__ == "__main__":
-    main()

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from riichienv import Action, ActionType, Meld, Observation, check_riichi_candidates
 
-from riichi.tiles import Tile
+from simulator.rules.tiles import Tile
 
 from .history import NO_HISTORY, PublicHistory
 

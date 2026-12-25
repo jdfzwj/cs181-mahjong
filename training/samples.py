@@ -14,16 +14,16 @@ import numpy as np
 from riichienv import ActionType, HandEvaluator
 from riichienv.convert import tid_to_mjai
 
-from decision.events import Payment, context
+from decision.events import context
 from decision.leaf import LeafFeatures
-from decision.hanchan import RANK_FEATURES, ranks
 from decision.state import TurnView
 from decision.threat import DANGER_FEATURES, SEAT_FEATURES, ThreatFeatures
-from riichi.tiles import Tile
-
-from .houou import GameLog
-from .settlement import RecordedHand, final_scores, settle_hand, start_table
-from .tenhou import ParseError, iter_hands, replay_discards_before_events
+from decision.value import RANK_FEATURES, rank_features
+from replay.houou import GameLog
+from replay.settlement import RecordedHand, final_scores, settle_hand, start_table
+from replay.tenhou import ParseError, iter_hands, replay_discards_before_events
+from simulator.rules.tiles import Tile
+from simulator.settlement import Payment, ranks
 
 
 @dataclass
@@ -111,7 +111,7 @@ def samples_from_game(log: GameLog) -> Samples:
         final = ranks(final_scores(settled[-1]))
         for h, (hand, record) in enumerate(zip(hands, settled, strict=True)):
             stats["hands"] += 1
-            rank_data.extend((*record.start.rank_features(seat), final[seat] - 1) for seat in range(4))
+            rank_data.extend((*rank_features(record.start, seat), final[seat] - 1) for seat in range(4))
             if not record.deposits:
                 continue
             last = {event["actor"]: index for index, event in enumerate(hand) if event["type"] == "dahai"}

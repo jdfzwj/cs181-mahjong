@@ -12,8 +12,8 @@ from functools import cached_property
 
 from riichienv import calculate_shanten
 
-from riichi.tiles import Tile
-from riichi.ukeire import ukeire
+from simulator.rules.tiles import Tile
+from simulator.rules.ukeire import ukeire
 from simulator import Discard, Position
 
 

@@ -4,9 +4,9 @@ from pathlib import Path
 
 import numpy as np
 
-from decision.baseline import DiscardPolicy
+from decision.policy import DiscardPolicy
 from decision.state import TurnView
-from riichi.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
+from simulator.rules.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
 from simulator import Discard
 
 FEATURE_COUNT = 448

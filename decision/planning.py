@@ -19,18 +19,19 @@ from riichienv import check_riichi_candidates
 
 from riichienv.convert import tid_to_mjai
 
-from riichi.scoring import score_win, waits
-from riichi.tiles import RED, Tile
+from simulator.rules.scoring import score_win, waits
+from simulator.rules.tiles import RED, Tile
 from simulator import Discard, Position
 from simulator.position import River
 
-from .agent import PostRiichi
-from .baseline import DiscardPolicy
-from .events import Payment, context, representative
-from .hanchan import OutcomeValue, Table
+from simulator.settlement import Payment, Table
+
+from .events import context, representative
 from .leaf import EVENTS, LeafFeatures
 from .model import PlanningModel
+from .policy import DiscardPolicy
 from .state import Candidate, TurnView
+from .value import OutcomeValue
 
 
 @dataclass(frozen=True)
@@ -330,7 +331,9 @@ def load_planning_factory(checkpoint: str | Path, *, objective: str = "rank",
 
 
 def learned_post_riichi(checkpoint, *, depth: int = 1, budget_ms: float | None = 100.,
-                        objective: str = "rank") -> PostRiichi:
-    """用于 evaluation.mortal_duel 的策略工厂。"""
+                        objective: str = "rank"):
+    """提供带 Greedy 回退的整场策略，用于通用对战入口。"""
+    from opponents.baselines import PostRiichi
+
     make = load_planning_factory(checkpoint, depth=depth, budget_ms=budget_ms, objective=objective)
     return PostRiichi(make())

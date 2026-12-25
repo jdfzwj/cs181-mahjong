@@ -13,9 +13,9 @@ from pathlib import Path
 from riichienv import Action, ActionType, Observation
 from riichienv.convert import tid_to_mjai
 
-from simulator import Choice, Discard
+from simulator import Choice, Discard, Match, Position
 
-ROOT = Path(__file__).resolve().parent / "Mortal-S42"
+ROOT = Path(__file__).resolve().parents[1] / "Mortal" / "Mortal-S42"
 
 
 class MortalTeacher:
@@ -93,3 +93,15 @@ class MortalTeacher:
                 if reply["type"] == "none" and action.action_type == ActionType.PASS:
                     return action
         raise ValueError(f"Mortal 返回非法动作，座位 {seat}，动作 {reply}")
+
+
+class MortalSeat:
+    """从 Match 取得当前座位的隔离观测，MortalTeacher 为四席维护独立会话。"""
+
+    def __init__(self, match: Match, teacher: MortalTeacher):
+        self.match = match
+        self.teacher = teacher
+
+    def react(self, position: Position) -> Choice:
+        obs = self.match.observations[position.player]
+        return self.teacher.choose(obs, position.actions)

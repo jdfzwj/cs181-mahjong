@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from riichienv import Conditions, HandEvaluator, calculate_shanten
 
-from riichi.hand import decompositions, is_chiitoitsu, is_kokushi
-from riichi.tiles import Tile, counts_of
+from simulator.rules.hand import decompositions, is_chiitoitsu, is_kokushi
+from simulator.rules.tiles import Tile, counts_of
 from simulator import Position
 
 SHAPES = ("ryanmen", "kanchan", "penchan", "shanpon", "tanki")

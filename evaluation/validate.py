@@ -1,4 +1,4 @@
-"""第一轮配对实验。按半庄或种子原子保存，完整分区全部成功后才生成正式报告。"""
+"""运行真人牌谱的局部与半庄验证，以及首轮的全 Mortal 半庄对照。"""
 
 import argparse
 import json
@@ -7,16 +7,17 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from time import monotonic
 
-from Mortal.mortal import MortalTeacher
-from decision.hanchan import ranks
 from decision.model import PlanningModel
+from opponents.mortal import MortalTeacher
+from opponents.mortal_batch import Client, parallel
 from replay.settlement import start_table
-from replay.takeover import scenarios
 from replay.validation import load_validation
-from .batched import Client, parallel
+from simulator.settlement import ranks
+
 from .continuation import compare, POLICIES, strategy
 from .mortal_duel import paired_game
 from .reports import report, save
+from .scenarios import scenarios
 
 
 def strata(games, size):

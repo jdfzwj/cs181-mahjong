@@ -1,13 +1,11 @@
 """按整场切分的磁盘批次训练。提升树分批拟合，按训练行数加权集成。"""
 
 import numpy as np
-from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
-from decision.hanchan import RANK_UTILITY
 from decision.predictors import load_predictor
-from .model_selection import export_trees, errors
-from .logistic import scores
-from .fit import calibration
+from decision.value import RANK_UTILITY
+
+from .metrics import calibration, errors, scores
 
 
 def read(path, name):
@@ -59,7 +57,35 @@ def blocks(paths, name, size):
         yield np.concatenate(rows), np.concatenate(labels)
 
 
+def export_trees(model, classifier: bool) -> dict:
+    feature, cuts, left, right, value = [], [], [], [], []
+    roots = []
+    depth = 1
+    for stage in model._predictors:
+        offsets = []
+        for tree in stage:
+            n = tree.nodes
+            offset = len(left)
+            offsets.append(offset)
+            for i, nd in enumerate(n):
+                leaf = bool(nd["is_leaf"])
+                feature.append(0 if leaf else int(nd["feature_idx"]))
+                cuts.append(float(nd["num_threshold"]))
+                left.append(offset + (i if leaf else int(nd["left"])))
+                right.append(offset + (i if leaf else int(nd["right"])))
+                value.append(float(nd["value"]))
+            depth = max(depth, int(max(n["depth"])))
+        roots.append(offsets)
+    return {"kind": "trees", "data": {
+        "offset": model._baseline_prediction.ravel().tolist(), "feature": feature, "cut": cuts,
+        "left": left, "right": right, "value": value, "roots": roots, "depth": depth,
+        "classifier": classifier,
+    }}
+
+
 def train(paths, name, classes, *, rounds, block_size):
+    from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
     trees, counts = [], []
     gram = rhs = None
     # 分类采用小批量 Adam 优化带 L2 的多项 Logistic，标准化参数仅来自训练集。

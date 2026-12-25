@@ -13,12 +13,14 @@ from itertools import islice
 from pathlib import Path
 from typing import Protocol
 
-from decision import DiscardPrior, Expectimax, TurnView
+from decision.state import TurnView
+from opponents.baselines import DiscardPrior
+from opponents.heuristic import Expectimax
 from replay.houou import iter_games
 from replay.tenhou import Decision, read_mjai
 from simulator import Discard
 
-from .slices import tags
+from ..metrics import tags
 
 
 class Ranking(Protocol):

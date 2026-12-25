@@ -13,7 +13,7 @@ from decision.planning import PlanningDiscard, SearchConfig
 from decision.state import TurnView
 from replay.houou import iter_games
 from replay.tenhou import read_mjai
-from riichi.tiles import Tile
+from simulator.rules.tiles import Tile
 from simulator import Position
 
 WINDS = "东南西北"
