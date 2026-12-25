@@ -132,7 +132,17 @@ class Top3(DiscardPolicy):
             choices = [*native, *discards]
             rows = top3_action_features(game, choices)
             scores = np.log(np.clip(self.action_model.predict(rows)[:, 1], 1e-5, 1.0))
-            return max(zip(scores, choices, strict=True), key=lambda item: (item[0], repr(item[1])))[1]
+            old = {}
+            if discards:
+                view = TurnView.from_position(game)
+                old = {(Tile(action.uid).kind, Tile(action.uid).aka, action.riichi): score
+                       for action, score in zip(view.actions, self.scores(features(view)), strict=True)}
+            combined = []
+            for score, choice in zip(scores, choices, strict=True):
+                prior = old.get((Tile(choice.uid).kind, Tile(choice.uid).aka, choice.riichi), 0.) \
+                    if isinstance(choice, Discard) else 0.
+                combined.append((float(score) + 0.05 * float(prior), choice))
+            return max(combined, key=lambda item: (item[0], repr(item[1])))[1]
         candidates = []
         if discards:
             view = TurnView.from_position(game)

@@ -76,11 +76,12 @@ class Greedy(DiscardPolicy):
             view = TurnView.from_position(game)
             for action in view.actions:
                 candidate = view.describe(action)
+                kind = candidate.tile.kind
+                riichi_players = [who for who in game.players if who.riichi]
                 safe = all(
-                    action.uid in {item.tile.uid for item in who.river}
-                    for who in game.players
-                    if who.riichi
-                )
+                    kind in {item.tile.kind for item in who.river}
+                    for who in riichi_players
+                ) if riichi_players else False
                 score = -9 * candidate.distance + 0.15 * (candidate.ukeire / 10) + 0.4 * safe
                 candidates.append((score, 1, action))
         candidates.extend((native_action_score(game, action), 0, action) for action in native)
