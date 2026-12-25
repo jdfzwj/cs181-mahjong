@@ -7,7 +7,6 @@ play 保留自定义策略整场对战接口。命令行默认运行配对接管
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from collections.abc import Callable
 from importlib import import_module
@@ -72,7 +71,7 @@ class TakeoverSeat(MortalSeat):
             self.triggered += 1
             self.active = True
             if self.first_prefix is None:
-                self.first_prefix = prefix_digest(self.match.env.mjai_log)
+                self.first_prefix = list(self.match.env.mjai_log)
         if self.agent is None:
             return chosen if chosen is not None else super().react(position)
         begin = perf_counter_ns()
@@ -93,10 +92,6 @@ class TakeoverSeat(MortalSeat):
             callback(seat, score)
 
 
-def prefix_digest(events):
-    return len(events), hashlib.sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
-
-
 def paired_game(teacher, seed, make):
     teacher.open()
     base = Match(seed=seed, rule=GameRule.default_tenhou())
@@ -108,9 +103,8 @@ def paired_game(teacher, seed, make):
         match = Match(seed=seed, rule=GameRule.default_tenhou())
         hero = TakeoverSeat(match, teacher, make())
         row = play_match(match, hero, [MortalSeat(match, teacher) for _ in range(3)], hero_seat=seat)
-        if hero.first_prefix:
-            length, _ = hero.first_prefix
-            if prefix_digest(base.env.mjai_log[:length]) != hero.first_prefix:
+        if hero.first_prefix is not None:
+            if base.env.mjai_log[:len(hero.first_prefix)] != hero.first_prefix:
                 raise RuntimeError(f"接管前两组未对齐 {seed=} {seat=}")
         elif match.env.mjai_log != base.env.mjai_log:
             raise RuntimeError("未接管场次与四家 Mortal 对局不一致")
@@ -194,12 +188,8 @@ def main() -> None:
         parser.error("--policy 必须指向策略类或工厂函数")
     if args.output is not None and args.output.exists():
         parser.error(f"报告路径已存在 {args.output}")
-    model_hash = None
-    if args.checkpoint is not None:
-        if not args.checkpoint.is_file():
-            parser.error(f"找不到权重文件 {args.checkpoint}")
-        with args.checkpoint.open("rb") as stream:
-            model_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+    if args.checkpoint is not None and not args.checkpoint.is_file():
+        parser.error(f"找不到权重文件 {args.checkpoint}")
 
     import torch
 
@@ -226,7 +216,7 @@ def main() -> None:
         "policy": args.policy,
         "policy_options": options,
         "mortal_device": args.device,
-        "model_sha256": model_hash,
+        "checkpoint": str(args.checkpoint) if args.checkpoint else None,
         "games": rows,
         **summarize(rows),
         "note": "小样本用于先检查引擎与模型实战兼容并观察结果，不代表强度结论。",

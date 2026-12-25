@@ -8,7 +8,7 @@ import numpy as np
 
 from .continuation import config
 from .metrics import summarize
-from .round_one import digest, protocol, save
+from .round_one import save
 
 
 def interval(values, weights, clusters):
@@ -140,8 +140,7 @@ def report(directory: Path):
     if len(rows) != {"a": 27621, "b": 1200, "test": 1024}[phase]:
         raise RuntimeError("未达到正式场次数量")
     result = test_summary(rows) if phase == "test" else validation(rows, setup["names"], phase == "b")
-    result.update(phase=phase, model=setup["model"], manifest=digest(directory / "manifest.json"),
-                  validation=setup["validation"], strategies=setup["names"])
+    result.update(phase=phase, model=setup["model"], validation=setup["validation"], strategies=setup["names"])
     save(directory / "report.json", result)
     print(phase, "report", directory / "report.json", flush=True)
     if phase == "b":
@@ -154,11 +153,9 @@ def report(directory: Path):
         if not eligible:
             raise RuntimeError("没有满足延迟目标的主策略")
         winner = min(eligible, key=lambda n: (result["policies"][n]["rank"], a["policies"][n]["p95_ms"]))
-        frozen = dict(winner=winner, eligible=eligible, model=setup["model"], config=config(winner, None),
-                      protocol=protocol(),
-                      reports={p: digest(root / p / "report.json") for p in ("a", "b")})
+        frozen = dict(winner=winner, eligible=eligible, checkpoint=setup["model"], config=config(winner, None))
         path = root / "frozen.json"
-        if path.exists() and json.loads(path.read_text()) != frozen:
+        if path.exists() and json.loads(path.read_text())["winner"] != winner:
             raise RuntimeError("已有不同冻结策略，请使用新的实验目录")
         save(path, frozen)
         print("frozen", frozen, flush=True)

@@ -1,7 +1,6 @@
 """用相同的 Mortal 开局配对比较四种立直后对手阵容，打完每场半庄。"""
 
 import argparse
-from importlib.metadata import version
 from itertools import permutations
 import json
 import os
@@ -22,7 +21,7 @@ from .continuation import config, strategy
 from .metrics import match_metrics
 from .mortal_duel import MortalSeat, TakeoverSeat
 from .reports import interval, timing
-from .round_one import digest, protocol, save
+from .round_one import save
 from .top3 import Top3
 
 HEROES = ("Mortal", "Rank-D1", "Top3", "Greedy")
@@ -185,16 +184,10 @@ def main():
         parser.error("需要非负起始种子、至少两个种子和正数进程数")
 
     jobs = list(enumerate(range(args.start, args.start + args.seeds)))
-    here = Path(__file__).resolve().parent
-    forest = os.environ.get("CS181_FOREST")
     setup = dict(
         seeds=[seed for _, seed in jobs], workers=args.workers, device=args.device, rules="tenhou",
-        model=digest(args.model), top3=digest(args.top3), search=config("Rank-D1", None),
-        forest=digest(Path(forest)) if forest else None,
-        versions={name: version(name) for name in ("riichienv", "numpy", "torch")},
-        protocol=protocol(), sources={name: digest(here / name) for name in (
-            "lineups.py", "top3.py", "benchmark.py", "metrics.py", "slices.py", "reports.py",
-        )},
+        model=str(args.model), top3=str(args.top3), search=config("Rank-D1", None),
+        forest=os.environ.get("CS181_FOREST"),
     )
     directory = args.root / "rows"
     directory.mkdir(parents=True, exist_ok=True)

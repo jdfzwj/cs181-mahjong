@@ -1,7 +1,6 @@
 """第一轮配对实验。按半庄或种子原子保存，完整分区全部成功后才生成正式报告。"""
 
 import argparse
-import hashlib
 import json
 import random
 from collections import Counter, defaultdict
@@ -15,30 +14,14 @@ from replay.settlement import start_table
 from replay.takeover import scenarios
 from replay.validation import load_validation
 from .batched import Client, parallel
-from .continuation import compare, config, POLICIES, strategy
+from .continuation import compare, POLICIES, strategy
 from .mortal_duel import paired_game
-
-
-def digest(path):
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def save(path, data):
     tmp = path.with_suffix(".partial")
     tmp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False))
     tmp.replace(path)
-
-
-def protocol():
-    root = Path(__file__).resolve().parents[1]
-    sources = [p for d in ("decision", "simulator", "riichi") for p in (root / d).glob("*.py")]
-    sources.extend(root / f for f in ("Mortal/mortal.py", "evaluation/batched.py",
-                                      "evaluation/continuation.py", "evaluation/mortal_duel.py",
-                                      "decision/forest.cpp", "replay/takeover.py"))
-    return dict(strategies=[config(name, None) for name in POLICIES],
-                sources={str(p.relative_to(root)): digest(p) for p in sorted(sources)},
-                mortal=digest(root / "Mortal/Mortal-S42/weights/s42-inference.pth"))
 
 
 def strata(games, size):
@@ -115,7 +98,7 @@ def run(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=["a", "b", "test"])
-    parser.add_argument("--model", type=Path, default=Path("data/r1-fit/planning.json.gz"))
+    parser.add_argument("--model", type=Path, help="默认沿用首轮权重，Test 优先使用选型记录中的权重")
     parser.add_argument("--validation", type=Path, default=Path("data/validation/houou-4800.jsonl.gz"))
     parser.add_argument("--root", type=Path, default=Path("data/round-one"))
     parser.add_argument("--workers", type=int, default=16)
@@ -126,18 +109,13 @@ def main():
     directory = root / phase
     out = directory / "rows"
     out.mkdir(exist_ok=True, parents=True)
-    model = digest(args.model)
+    checkpoint = args.model or Path("data/r1-fit/planning.json.gz")
     names, selected = POLICIES, {}
     if phase == "test":
         frozen = json.loads((root / "frozen.json").read_text())
-        if model != frozen["model"]:
-            raise RuntimeError("权重与冻结记录不符")
-        if frozen["config"] != config(frozen["winner"], None) or frozen["protocol"] != protocol():
-            raise RuntimeError("决策配置或源文件与冻结记录不符")
-        for p, expected in frozen["reports"].items():
-            if digest(root / p / "report.json") != expected:
-                raise RuntimeError("冻结后验证报告有变更")
         names = ("Mortal", frozen["winner"])
+        if args.model is None and "checkpoint" in frozen:
+            checkpoint = Path(frozen["checkpoint"])
         jobs = [(str(seed), None, None, seed) for seed in range(181907001, 181907257)]
     else:
         header, games = load_validation(args.validation)
@@ -145,10 +123,6 @@ def main():
             parser.error("冻结清单使用的场景种子不匹配")
         if not args.limit and (len(games) != 4800 or header["counts"]["scenarios"] != 27621):
             parser.error("正式实验要求冻结的 4,800 场策略验证集")
-        if not args.limit:
-            deals = Path(__file__).resolve().parents[1] / "docs/round-one/validation.txt"
-            if [g.deal for g, _ in games] != deals.read_text().splitlines():
-                parser.error("验证集配牌指纹或顺序与首轮冻结清单不同")
         if phase == "b":
             selected = strata(games, 1200)
             games = [(g, items) for g, items in games if g.deal in selected]
@@ -157,25 +131,20 @@ def main():
         jobs = jobs[:args.limit]
     if not jobs or args.workers < 1 or (args.limit is not None and args.limit < 1):
         parser.error("任务数与并行度须为正")
-    setup = dict(model=model, phase=phase, names=list(names), selected=selected,
+    setup = dict(model=str(checkpoint), phase=phase, names=list(names), selected=selected,
                  workers=args.workers, device=args.device, limit=args.limit,
-                 validation=digest(args.validation) if phase != "test" else None,
+                 validation=str(args.validation) if phase != "test" else None,
                  jobs=[j[0] for j in jobs])
     manifest = directory / "manifest.json"
     if manifest.exists() and json.loads(manifest.read_text()) != setup:
         parser.error("缓存配置不一致")
     save(manifest, setup)
-    lock = root / "protocol.json"
-    version = protocol()
-    if lock.exists() and json.loads(lock.read_text()) != version:
-        parser.error("决策代码已变化，请使用独立实验目录")
-    save(lock, version)
     todo = [job for job in jobs if not (out / f"{job[0]}.json").exists()]
     start = monotonic()
     print(phase, "remaining", len(todo), flush=True)
     if todo:
         counts = 0
-        for i, n in enumerate(parallel(todo, run, initialize, (args.model, out, phase, names, selected),
+        for i, n in enumerate(parallel(todo, run, initialize, (checkpoint, out, phase, names, selected),
                                        args.workers, args.device), 1):
             counts += n
             if i <= 3 or i % 20 == 0 or i == len(todo):

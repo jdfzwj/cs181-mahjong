@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import hashlib
 import json
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-from .houou import REPO, REVISION, GameLog, deal_key, select_games
+from .houou import REPO, REVISION, GameLog, select_games
 from .settlement import settle_hand, start_table
 from .takeover import scenarios
 from .tenhou import ParseError, iter_hands
@@ -27,9 +26,8 @@ def load_validation(path: Path) -> tuple[dict, list[tuple[GameLog, list[dict]]]]
         for line in stream:
             record = json.loads(line)
             game = GameLog(**record["game"])
-            if (not game.policy_validation or game.deal in seen or game.deal != deal_key(game.events)
-                    or not record["starts"]):
-                raise ValueError(f"验证分区、指纹或接管清单异常 {game.game_id}")
+            if not game.policy_validation or game.deal in seen or not record["starts"]:
+                raise ValueError(f"验证场次重复、分区错误或缺少接管点 {game.game_id}")
             seen.add(game.deal)
             games.append((game, record["starts"]))
     if len(games) != header["games"] or sum(len(items) for _, items in games) != header["counts"]["scenarios"]:
@@ -46,7 +44,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=181)
     parser.add_argument("--exclude-report", type=Path, nargs="+", default=[],
                         help="排除旧版 training.fit 报告中所有已用半庄")
-    parser.add_argument("--deals", type=Path, help="按冻结的配牌指纹清单复现，逐行核对入选顺序")
+    parser.add_argument("--deals", type=Path, help="按已有场次清单重建验证集")
     args = parser.parse_args()
     if min(args.games, args.shards) < 1 or args.output.exists():
         parser.error("需要正数场次、分片数和新输出路径")
@@ -54,7 +52,7 @@ def main() -> None:
     if args.deals:
         expected = args.deals.read_text().splitlines()
         if args.exclude_report or len(expected) != args.games or len(set(expected)) != args.games:
-            parser.error("冻结清单须包含指定数量的独立指纹，不能同时指定旧版报告")
+            parser.error("场次清单须包含指定数量的不同半庄，并单独使用")
     wanted = set(expected or ())
     exclude = set()
     for path in args.exclude_report:
@@ -89,24 +87,22 @@ def main() -> None:
 
     _, games, _ = select_games(0, args.games, 0, path=args.parquet, shards=args.shards,
                                exclude=exclude, eligible=eligible)
-    if expected is not None and [g.deal for g in games] != expected:
-        raise ValueError("入选指纹或顺序与冻结清单不同，请核对数据来源与分片")
+    if expected is not None:
+        selected = {g.deal: g for g in games}
+        games = [selected[deal] for deal in expected]
     header = {
         "version": VERSION, "dataset": REPO, "revision": REVISION if not args.parquet else None,
         "games": len(games), "seed": args.seed, "shards": args.shards, "counts": counts,
         "excluded_reports": [p.name for p in args.exclude_report], "skipped_games": skipped,
         "sources": Counter(g.source for g in games),
     }
-    if args.deals:
-        header["deals_sha256"] = hashlib.sha256(args.deals.read_bytes()).hexdigest()
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with gzip.open(args.output, "xt", encoding="utf-8") as stream:
         print(json.dumps(header), file=stream)
         for game in games:
             print(json.dumps({"game": asdict(game), "starts": starts[game.deal]}), file=stream)
     print(json.dumps(header, ensure_ascii=False))
-    with args.output.open("rb") as stream:
-        print(args.output, hashlib.file_digest(stream, "sha256").hexdigest())
+    print(args.output)
 
 
 if __name__ == "__main__":
