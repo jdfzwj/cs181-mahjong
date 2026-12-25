@@ -1,7 +1,7 @@
 """让受测策略与指定的三名对手打一个半庄，返回该场的成绩和决策耗时。
 
-play_match 只计时受测策略的 react 调用。每局首次面对立直且有主动弃牌选择时，
-TimedPolicy 记录分组所需的局况，后续符合条件的弃牌只增加该局的决策次数。
+play_match 只计时受测策略的 react 调用。每局首次面对立直且有主动动作时，
+TimedPolicy 记录分组所需的局况，后续符合条件的本家动作都会计入决策次数。
 """
 
 from __future__ import annotations
