@@ -98,10 +98,12 @@ class HybridPostRiichi(DiscardPolicy):
     标准化两个分数，再用 alpha 控制学习先验的强度，便于做消融和稳定性检查。
     """
 
-    def __init__(self, planner, choice: ChoiceModel, alpha: float = 0.25):
+    def __init__(self, planner, choice: ChoiceModel, alpha: float = 0.25, margin: float = 0.02):
         if not 0 <= alpha <= 1:
             raise ValueError("alpha 必须在 0 到 1 之间")
-        self.planner, self.choice, self.alpha = planner, choice, alpha
+        if margin < 0:
+            raise ValueError("margin 必须非负")
+        self.planner, self.choice, self.alpha, self.margin = planner, choice, alpha, margin
         self.last_plan = None
 
     def choose(self, view: TurnView) -> Discard:
@@ -113,4 +115,7 @@ class HybridPostRiichi(DiscardPolicy):
         plan_values = np.asarray([lookup.get((action.uid, action.riichi), -1e9)
                                   for action in view.actions], dtype=float)
         combined = (1 - self.alpha) * _standardize(plan_values) + self.alpha * _standardize(direct)
+        # 训练标签来自固定后续策略，存在分布外误差。学习器只在搜索认为相近的
+        # 候选中排序，不能用一个异常预测把明显较差的搜索动作替换掉。
+        combined[plan_values < plan_values.max() - self.margin] = -np.inf
         return view.actions[int(np.argmax(combined))]
