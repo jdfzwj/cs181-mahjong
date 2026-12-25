@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from decision.events import EventTable
-from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
+from decision.actions import TOP3_ACTION_COLUMNS
 from decision.payment import PAYMENT_VALUES
 from decision.leaf import EVENTS
 from decision.model import PlanningModel, schema_v2
