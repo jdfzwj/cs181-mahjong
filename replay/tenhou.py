@@ -11,11 +11,11 @@ import json
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-from riichienv import GameRule, RiichiEnv
+from riichienv import Action, ActionType, GameRule, RiichiEnv
 from riichienv.convert import tid_to_mjai
 
 from simulator.history import PublicHistory
-from simulator.position import Discard, Position, replay_discards
+from simulator.position import Choice, Discard, Position, choice_map_from_observation, replay_discards
 
 from .labels import EMPTY_TARGET, threat_target
 
@@ -29,6 +29,14 @@ class Decision:
     position: Position
     shown: Discard
     target: tuple[tuple[float, ...], ...]
+
+
+@dataclass
+class ActionDecision:
+    position: Position
+    choices: list[Choice]
+    shown: Choice
+    index: int
 
 
 def iter_hands(text: str) -> Iterator[list[dict]]:
@@ -116,6 +124,97 @@ def replay_discards_before_events[T](
                 pending = None
         env.apply_event(event)
         history = history.advance((event,))
+    if pending:
+        raise ParseError("缺少立直宣言牌")
+    return out
+
+
+def _normal_event(event: dict) -> dict:
+    event = dict(event)
+    # RiichiEnv 的动作 MJAI 不携带响应来源 target，来源不会改变候选动作本身。
+    event.pop("target", None)
+    if "consumed" in event:
+        event["consumed"] = sorted(event["consumed"])
+    return event
+
+
+def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) -> Choice | None:
+    kind = event["type"]
+    if kind == "dahai":
+        declare = pending is not None
+        return next((choice for choice in choices
+                     if isinstance(choice, Discard)
+                     and choice.riichi == declare
+                     and tid_to_mjai(choice.uid) == event["pai"]), None)
+    target = _normal_event(event)
+    candidates = []
+    for choice in choices:
+        if not isinstance(choice, Action):
+            continue
+        if _normal_event(json.loads(choice.to_mjai())) == target:
+            candidates.append(choice)
+    if not candidates and kind == "hora":
+        expected = ActionType.TSUMO if event.get("target") == event.get("actor") else ActionType.RON
+        candidates = [choice for choice in choices if isinstance(choice, Action)
+                      and choice.action_type == expected]
+    if not candidates and kind == "none":
+        candidates = [choice for choice in choices if isinstance(choice, Action)
+                      and choice.action_type == ActionType.PASS]
+    return candidates[0] if candidates else None
+
+
+def replay_actions_before_events[T](
+    events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, int], T | None],
+    *, active_only: bool = False,
+) -> list[T]:
+    """在每个可行动事件前提取完整合法动作集合和真实动作。
+
+    牌谱没有显式记录“未鸣牌”的跳过动作，因此只有 MJAI 中出现的 none、
+    chi、pon、杠、hora、ryukyoku 和 dahai 会产生样本。实际训练时每行仍保留
+    当前窗口的全部合法候选，标签只标记一个真实选择。
+    """
+    env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
+    env.apply_event({"type": "start_game"})
+    out = []
+    pending = None
+    history = PublicHistory()
+    action_events = {"dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "kita",
+                     "hora", "ryukyoku", "none"}
+    for index, event in enumerate(events):
+        kind = event["type"]
+        if kind == "reach":
+            pending = event
+            continue
+        if kind in ("hora", "ryukyoku") and not event.get("actor") is not None:
+            # 终局事件没有行动者时无法构造本家可见候选，直接交给引擎收尾。
+            env.apply_event(event)
+            break
+        if kind in action_events:
+            actor = event.get("actor")
+            if actor is not None and (not active_only or
+                                      (history.accepted and not history.accepted & (1 << actor))):
+                obs = env.get_observation(actor)
+                mapping = choice_map_from_observation(env, obs)
+                choices = list(mapping)
+                position = Position.from_observation(obs, len(env.wall) - 14, choices, history)
+                shown = _choice_for_event(choices, event, pending)
+                if shown is not None:
+                    row = collect(env, position, choices, shown, index)
+                    if row is not None:
+                        out.append(row)
+                elif kind not in ("none",):
+                    # 牌谱动作不在引擎候选中时，保留原函数的“整局丢弃”语义。
+                    raise ParseError(f"完整动作不在合法候选中 {event}")
+        if pending:
+            if kind == "dahai" and pending.get("actor") == event.get("actor"):
+                env.apply_event(pending)
+                pending = None
+            elif kind != "dahai":
+                raise ParseError("立直和宣言牌座位不符")
+        env.apply_event(event)
+        history = history.advance((event,))
+        if kind in ("hora", "ryukyoku"):
+            break
     if pending:
         raise ParseError("缺少立直宣言牌")
     return out

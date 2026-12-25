@@ -15,7 +15,7 @@ from typing import Protocol
 from riichienv import Action, ActionType, GameRule, RiichiEnv
 
 from .history import PublicHistory
-from .position import Choice, Discard, Position
+from .position import Choice, Discard, Position, choice_map_from_observation
 
 MODES = {"single": "default", "tonpuu": "4p-red-east", "hanchan": "4p-red-half"}
 
@@ -82,21 +82,7 @@ class Match:
             return
         # 固定并发行动者和等价动作的顺序，避免共享同一个随机策略时改变采样顺序。
         for seat, obs in sorted(self.observations.items()):
-            options = {}
-            calls = set()
-            for action in sorted(obs.legal_actions(), key=_action_order):
-                if action.action_type == ActionType.RIICHI:
-                    # 让同一套规则给出宣言后可打的牌，试探时不推进真实牌局。
-                    follow = self.env.clone().step({seat: action})[seat]
-                    for discard in sorted(follow.legal_actions(), key=_action_order):
-                        if discard.action_type == ActionType.DISCARD:
-                            options[Discard(discard.tile, True)] = action
-                elif action.action_type == ActionType.DISCARD:
-                    options[Discard(action.tile)] = action
-                elif action.to_mjai() not in calls:
-                    # 同一吃碰组合可能引用不同的普通牌副本，界面和策略只需一个代表。
-                    calls.add(action.to_mjai())
-                    options[action] = action
+            options = choice_map_from_observation(self.env, obs)
             self._native[seat] = options
             events = [json.loads(item) for item in obs.new_events()]
             self._history[seat] = self._history[seat].advance(events)

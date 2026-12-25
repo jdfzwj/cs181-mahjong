@@ -32,7 +32,7 @@ def save(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
-def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
+def initialize(endpoints, policy_loader, checkpoint, options, top3_checkpoint, top3_actions, directory):
     global TEACHER, MAKE_HERO, TOP3, DIRECTORY
     loader = resolve_factory(policy_loader)
     if checkpoint is not None:
@@ -42,7 +42,7 @@ def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
         raise TypeError("本家策略加载器必须返回一个无参策略工厂")
     TEACHER = MortalTeacher()
     TEACHER._engine = Client(endpoints.get())
-    TOP3, DIRECTORY = top3, directory
+    TOP3, DIRECTORY = Top3.load(top3_checkpoint, top3_actions), directory
 
 
 def opponent_order(index, seat):
@@ -63,7 +63,8 @@ def opponent(match, teacher, hero, name, top3):
 def record(stats, hero, order):
     fields = ("hero_seat", "hero_rank", "hero_score", "hands", "wins", "deal_ins")
     return {**{k: stats[k] for k in fields}, "opponents": order,
-            "switch_hands": hero.triggered, "switch_ms": hero.times}
+            "switch_hands": hero.triggered, "switch_ms": hero.times,
+            "action_types": stats.get("action_types", {})}
 
 
 def play(seed: int, seat: int, order: tuple[str, ...], agent: Policy | None, *,
@@ -150,6 +151,8 @@ def main():
     parser.add_argument("--checkpoint", "--model", type=Path, help="交给本家策略加载器的权重路径")
     parser.add_argument("--policy-options", default="{}", help="本家策略加载器的 JSON 关键字参数")
     parser.add_argument("--top3", type=Path, default=Path("data/models/top3-70e11de.pt"))
+    parser.add_argument("--top3-actions", type=Path,
+                        help="完整动作 Top3 权重，默认使用牌效回退")
     parser.add_argument("--root", type=Path, default=Path("data/validation-mixed"))
     parser.add_argument("--start", type=int, default=181908001)
     parser.add_argument("--seeds", type=int, default=24, help="正式比较用 6 的倍数，默认 24")
@@ -169,7 +172,8 @@ def main():
                 options=options)
     setup = dict(
         seeds=[seed for _, seed in jobs], workers=args.workers, device=args.device, rules="tenhou",
-        echo=hero, top3=str(args.top3), opponents=list(OPPONENTS), hero_policies=list(HEROES),
+        echo=hero, top3=str(args.top3), top3_actions=str(args.top3_actions) if args.top3_actions else None,
+        opponents=list(OPPONENTS), hero_policies=list(HEROES),
         forest=os.environ.get("CS181_FOREST"),
     )
     directory = args.root / "rows"
@@ -182,7 +186,7 @@ def main():
     print(f"剩余 {len(todo)} / {len(jobs)} 个种子", flush=True)
     if todo:
         started = monotonic()
-        worker_args = (args.policy_loader, args.checkpoint, options, Top3.load(args.top3), directory)
+        worker_args = (args.policy_loader, args.checkpoint, options, args.top3, args.top3_actions, directory)
         work = parallel(todo, run_seed, initialize,
                         worker_args, args.workers, args.device)
         for i, seed in enumerate(work, 1):

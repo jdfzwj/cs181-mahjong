@@ -1,4 +1,4 @@
-"""弃牌策略接口，以及共用的和牌、鸣牌、杠和流局动作。"""
+"""策略接口，以及共用的合法动作处理。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from .state import TurnView
 
 
 class DiscardPolicy(ABC):
-    """统一处理和牌、流局、鸣牌和杠。子类只负责从候选中选择弃牌及立直。"""
+    """以弃牌评分为核心，同时为基线策略提供完整合法动作接口。"""
 
     @abstractmethod
     def choose(self, view: TurnView) -> Discard: ...
@@ -22,16 +22,34 @@ class DiscardPolicy(ABC):
         for action in native:
             if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
                 return action
+        combined = self.choose_all(game, native, game.discards)
+        if combined is not None:
+            return combined
+        if native:
+            choice = self.choose_native(game, native)
+            if choice is not None:
+                return choice
         if not game.discards:
-            return _answer(game, native)
-        if native and (kan := _kan_action(game, native)) is not None:
-            return kan
+            raise ValueError("当前策略没有可选择的合法动作")
         return self.choose(TurnView.from_position(game))
 
+    def choose_all(self, game: Position, native: list[Action],
+                   discards: list[Discard]) -> Choice | None:
+        """可选的全动作入口。默认策略保留原有动作优先级。"""
+        return None
 
-def _answer(game: Position, actions: list[Action]) -> Action:
+    def choose_native(self, game: Position, actions: list[Action]) -> Action | None:
+        """选择非弃牌动作。子类可覆盖此方法实现自己的动作模型。"""
+        if (kan := _kan_action(game, actions)) is not None:
+            return kan
+        return _answer(game, actions)
+
+
+def _answer(game: Position, actions: list[Action]) -> Action | None:
     hand = [t.uid for t in game.players[game.player].hand]
-    best = next(a for a in actions if a.action_type == ActionType.PASS)
+    best = next((a for a in actions if a.action_type == ActionType.PASS), None)
+    if best is None:
+        return None
     distance = calculate_shanten(hand)
     for action in actions:
         if action.action_type not in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):

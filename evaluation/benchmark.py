@@ -24,12 +24,19 @@ class TimedPolicy:
         self.post_ms: list[float] = []
         self.planned_depths: Counter = Counter()
         self.search_nodes = self.search_pruned = 0
+        self.action_types: Counter[str] = Counter()
         self._current = None
 
     def react(self, position: Position) -> Choice:
         start = perf_counter_ns()
         action = self.agent.react(position)
         self.ms.append((perf_counter_ns() - start) / 1e6)
+        if getattr(self.agent, "active", False):
+            if isinstance(action, Discard):
+                name = "riichi" if action.riichi else "discard"
+            else:
+                name = str(action.action_type).split(".")[-1].lower()
+            self.action_types[name] += 1
         if isinstance(action, Discard):
             view = TurnView.from_position(position)
             if view.post_riichi_choice:
@@ -63,7 +70,7 @@ def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero
     agents.insert(hero_seat, hero)
     start_score = match.scores[hero_seat]
     match.play(agents)
-    metrics = match_metrics(match, hero_seat, hero.ms, hero.post, start_score)
+    metrics = match_metrics(match, hero_seat, hero.ms, hero.post, start_score, hero.action_types)
     if detail:
         metrics.update(post_ms=hero.post_ms, depths=dict(hero.planned_depths),
                        nodes=hero.search_nodes, pruned=hero.search_pruned)

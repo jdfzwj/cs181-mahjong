@@ -3,6 +3,7 @@
 import numpy as np
 
 from decision.predictors import load_predictor
+from decision.payment import PAYMENT_VALUES
 from decision.value import RANK_UTILITY
 
 from .metrics import calibration, errors, scores
@@ -18,6 +19,14 @@ def read(path, name):
             if not path.name.startswith("train"):
                 m = m[m[:, -2] == 1]
             return m[:, :-2], m[:, -1].astype(int)
+        if name in ("action", "top3_action"):
+            m = data[name]
+            return m[:, :-1], m[:, -1].astype(int)
+        if name == "pay":
+            m = data["pay"]
+            values = {value: index for index, value in enumerate(PAYMENT_VALUES)}
+            labels = np.asarray([values[int(amount)] for amount in m[:, 2]], dtype=int)
+            return np.concatenate((m[:, :2], m[:, 3:]), axis=1), labels
     with np.load(path.parent / "targets" / path.name) as data:
         return data["x"], data[name]
 

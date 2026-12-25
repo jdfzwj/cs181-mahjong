@@ -7,7 +7,7 @@ summarize 按半庄统计平均顺位和四位率，按小局统计和牌率与�
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -16,7 +16,8 @@ from simulator import Match
 
 
 def match_metrics(match: Match, hero_seat: int, times_ms: list[float],
-                  post: list[dict | None], start_score: int) -> dict:
+                  post: list[dict | None], start_score: int,
+                  action_types: Counter[str] | None = None) -> dict:
     ranks = match.env.ranks()
     if (
         sorted(ranks) != [1, 2, 3, 4]
@@ -57,6 +58,7 @@ def match_metrics(match: Match, hero_seat: int, times_ms: list[float],
         "decisions": len(times_ms),
         "p50_ms": float(np.percentile(times_ms, 50)) if times_ms else None,
         "p95_ms": float(np.percentile(times_ms, 95)) if times_ms else None,
+        "action_types": dict(action_types or {}),
     }
 
 

@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .events import EventModel
+from .actions import ACTION_COLUMNS
 from .leaf import LeafModel, FEATURES, EVENTS
+from .payment import PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
 from .value import RANK_FEATURES
@@ -30,6 +32,8 @@ class PlanningModel:
     rank: Predictor
     events: EventModel
     leaf: LeafModel | None = None
+    action: Predictor | None = None
+    payment: PaymentModel | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> PlanningModel:
@@ -47,6 +51,9 @@ class PlanningModel:
                 LeafModel(load_predictor(models["points"], len(FEATURES)),
                           load_predictor(models["value"], len(FEATURES)),
                           load_predictor(models["event"], len(FEATURES), len(EVENTS))),
+                load_predictor(models["action"], len(ACTION_COLUMNS), 2)
+                if "action" in models else None,
+                PaymentModel.load(models["payment"], 3) if "payment" in models else None,
             )
         if data["version"] != VERSION or data["features"] != feature_schema():
             raise ValueError("模型文件版本或特征与本仓库不匹配")

@@ -15,7 +15,9 @@ from itertools import product
 from pathlib import Path
 from time import perf_counter_ns
 
+import numpy as np
 from riichienv import check_riichi_candidates
+from riichienv import Action, ActionType
 
 from riichienv.convert import tid_to_mjai
 
@@ -27,6 +29,7 @@ from simulator.position import River
 from simulator.settlement import Payment, Table
 
 from .events import context, representative
+from .actions import features as action_features, native_action_score
 from .leaf import EVENTS, LeafFeatures
 from .model import PlanningModel
 from .policy import DiscardPolicy
@@ -195,8 +198,11 @@ class _Search:
         if key in self._ron_scores:
             return self._ron_scores[key]
         seats = [(self.player + offset) % 4 for offset in range(1, 4)]
-        options = {seat: self.model.events.ron_amounts(seat == pos.dealer, pos.players[seat].riichi,
-                                                       len(pos.indicators))
+        amount_model = self.model.payment
+        options = {seat: (amount_model.distribution(pos, seat)
+                          if amount_model is not None else
+                          self.model.events.ron_amounts(seat == pos.dealer, pos.players[seat].riichi,
+                                                       len(pos.indicators)))
                    for seat in seats}
         matrix = []
         for mask in range(1, 8):
@@ -309,7 +315,11 @@ class _Search:
 
 
 class PlanningDiscard(DiscardPolicy):
-    """只负责主动弃牌。在 PostRiichi 之外使用时也遵守传入的合法动作集合。"""
+    """以有限深度搜索为核心的全动作 ECHO 策略。
+
+    弃牌和追立进入 Expectimax。原生动作使用同一份公开动作特征和训练好的
+    全动作先验进行排序，缺少新模型时退回可解释的牌效分数。
+    """
 
     def __init__(self, model: PlanningModel, config: SearchConfig | None = None, objective: str = "rank"):
         self.model, self.config, self.objective = model, config or SearchConfig(), objective
@@ -318,8 +328,30 @@ class PlanningDiscard(DiscardPolicy):
     def plan(self, view: TurnView, *, explain: bool = False) -> Plan:
         return _Search(self.model, self.config, self.objective, view.player, explain).run(view)
 
+    def _native_value(self, game: Position, action: Action) -> float:
+        score = native_action_score(game, action)
+        if self.model.action is not None:
+            probability = float(self.model.action.predict(action_features(game, [action]))[0, 1])
+            score += 0.35 * (np.log(np.clip(probability, 1e-5, 1.0)) + 2.0)
+        return float(np.clip(np.tanh(score), -1.5, 1.5))
+
+    def choose_all(self, game: Position, native: list[Action],
+                   discards: list[Discard]) -> Discard | Action | None:
+        estimates: list[tuple[float, int, Discard | Action]] = []
+        if discards:
+            view = TurnView.from_position(game)
+            self.last_plan = self.plan(view)
+            values = {entry.action: entry.value for entry in self.last_plan.actions}
+            estimates.extend((values[action], 1, action) for action in view.actions)
+        estimates.extend((self._native_value(game, action), 0, action) for action in native)
+        if not estimates:
+            return None
+        # 原生动作和弃牌采用同一效用方向。平分时保留弃牌，再按 MJAI 动作顺序稳定选择。
+        return max(estimates, key=lambda item: (item[0], item[1], repr(item[2])))[2]
+
     def choose(self, view: TurnView) -> Discard:
-        self.last_plan = self.plan(view)
+        if self.last_plan is None or self.last_plan.actions[0].action not in view.actions:
+            self.last_plan = self.plan(view)
         return self.last_plan.actions[0].action
 
 

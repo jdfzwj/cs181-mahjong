@@ -1,11 +1,7 @@
 """在目标小局内接管本家和指定对手，并保持 Mortal 会话同步。"""
 
-from dataclasses import replace
 from time import perf_counter_ns
 
-from riichienv import Action, ActionType
-
-from decision.state import TurnView
 from opponents.mortal import MortalSeat, MortalTeacher
 from simulator import Choice, Discard, Match, Policy, Position
 
@@ -24,23 +20,16 @@ class TakeoverSeat(MortalSeat):
 
     def react(self, position: Position) -> Choice:
         seat = position.player
-        discards = position.discards
-        if not discards or not position.history.accepted:
+        if not position.history.accepted:
             return super().react(position)
-        view = TurnView.from_position(position)
-        if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
+        if (position.players[seat].riichi
+                or not any(who.riichi for i, who in enumerate(position.players) if i != seat)
+                or (not self.active and position.history.accepted.bit_count() != 1)):
             return super().react(position)
-        special = any(
-            isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
-            for a in position.actions
-        )
-        if special or self.agent is None:
+        if self.agent is None:
             begin = perf_counter_ns()
             chosen = super().react(position)
             mortal_ms = (perf_counter_ns() - begin) / 1e6
-            if special and (not isinstance(chosen, Discard) or chosen.riichi):
-                # 特殊动作或已发送给 Mortal 会话的立直宣言直接提交。
-                return chosen
         else:
             self.teacher.observe(self.match.observations[seat], act=False)
         if not self.active:
@@ -52,14 +41,14 @@ class TakeoverSeat(MortalSeat):
             self.times.append(mortal_ms)
             return chosen
         begin = perf_counter_ns()
-        action = self.agent.react(replace(position, actions=discards.copy()))
+        action = self.agent.react(position)
         self.times.append((perf_counter_ns() - begin) / 1e6)
-        if not isinstance(action, Discard) or action not in discards:
-            raise ValueError("接管策略必须返回本家的合法弃牌或追立动作")
+        if action not in position.actions:
+            raise ValueError("接管策略必须返回本家的合法动作")
         plan = getattr(self.agent, "last_plan", None)
         if plan:
             self.depths.append(plan.depth)
-        if action.riichi:
+        if isinstance(action, Discard) and action.riichi:
             self.teacher.declare(seat, act=False)
         return action
 
@@ -83,6 +72,8 @@ class SwitchingOpponent(MortalSeat):
         seat = position.player
         self.teacher.observe(self.match.observations[seat], act=False)
         action = self.agent.react(position)
+        if action not in position.actions:
+            raise ValueError("对手策略返回了不在 Position.actions 中的动作")
         if isinstance(action, Discard) and action.riichi:
             self.teacher.declare(seat, act=False)
         return action

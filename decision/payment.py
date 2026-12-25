@@ -1,0 +1,52 @@
+"""由可见场况预测荣和支付点数的离散概率分布。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .predictors import Predictor, load_predictor
+from simulator import Position
+
+
+# 天凤规则下牌谱中会出现的常见荣和支付，固定类别让训练和在线枚举一致。
+PAYMENT_VALUES = (1000, 1300, 1600, 2000, 2300, 2600, 3200, 3900, 4000,
+                  5200, 6400, 7700, 8000, 9600, 12000, 16000, 18000,
+                  24000, 32000, 36000, 48000, 64000)
+
+
+@dataclass(frozen=True)
+class PaymentModel:
+    predictor: Predictor
+    values: tuple[int, ...] = PAYMENT_VALUES
+
+    @classmethod
+    def load(cls, payload: dict, columns: int | None = None) -> "PaymentModel":
+        values = tuple(payload.get("values", PAYMENT_VALUES))
+        width = payload.get("columns", columns or 3)
+        return cls(load_predictor(payload["model"], width, len(values)), values)
+
+    def distribution(self, position: Position, seat: int) -> tuple[tuple[float, int], ...]:
+        x = np.asarray([payment_features(position, seat)], dtype=np.float32)
+        probabilities = self.predictor.predict(x)[0]
+        return tuple((float(probability), value)
+                     for probability, value in zip(probabilities, self.values, strict=True)
+                     if probability > 1e-6)
+
+
+def payment_features(position: Position, seat: int) -> tuple[float, ...]:
+    """与训练标签一致的公开支付上下文。"""
+    hero = position.player
+    return (
+        float(seat == position.dealer),
+        float(position.players[seat].riichi),
+        min(3, len(position.indicators)),
+        float(position.dealer == hero),
+        position.live_count / 70,
+        position.kyoku / 8,
+        (seat - hero) % 4 / 3,
+        len(position.players[seat].melds) / 4,
+        position.scores[hero] / 25000,
+        position.scores[seat] / 25000,
+    )

@@ -6,6 +6,8 @@ import random
 
 from decision.policy import DiscardPolicy
 from decision.state import TurnView
+from decision.actions import native_action_score
+from riichienv import Action
 from simulator import Choice, Discard, Position
 from simulator.rules.scoring import ron_yaku
 from simulator.rules.tiles import Tile
@@ -66,6 +68,23 @@ class Greedy(DiscardPolicy):
         if riichi in view.actions and not ron_yaku(view.game, view.describe(best).hand, False):
             return riichi
         return best
+
+    def choose_all(self, game: Position, native: list[Action],
+                   discards: list[Discard]) -> Choice | None:
+        candidates = []
+        if discards:
+            view = TurnView.from_position(game)
+            for action in view.actions:
+                candidate = view.describe(action)
+                safe = all(
+                    action.uid in {item.tile.uid for item in who.river}
+                    for who in game.players
+                    if who.riichi
+                )
+                score = -9 * candidate.distance + 0.15 * (candidate.ukeire / 10) + 0.4 * safe
+                candidates.append((score, 1, action))
+        candidates.extend((native_action_score(game, action), 0, action) for action in native)
+        return max(candidates, key=lambda item: (item[0], item[1], repr(item[2])))[2] if candidates else None
 
 
 class PostRiichi(DiscardPolicy):

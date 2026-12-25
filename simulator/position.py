@@ -27,6 +27,37 @@ class Discard:
 Choice = Discard | Action
 
 
+def choice_map_from_observation(env, obs: Observation) -> dict[Choice, Action]:
+    """把 RiichiEnv 的原生动作转换成 Position 使用的联合动作集合。
+
+    立直在环境中是两步动作。研究策略收到的仍然是一个
+    ``Discard(uid, riichi=True)``，Match 会在提交时拆成宣言和弃牌。其余
+    原生动作保留对象本身，因此吃、碰、杠、和牌与跳过都能由策略直接返回。
+    """
+    options: dict[Choice, Action] = {}
+    calls = set()
+    for action in sorted(obs.legal_actions(), key=lambda item: (int(item.action_type),
+                                                                 item.tile,
+                                                                 item.consume_tiles)):
+        if action.action_type == ActionType.RIICHI:
+            follow = env.clone().step({obs.player_id: action})[obs.player_id]
+            for discard in sorted(follow.legal_actions(), key=lambda item: (int(item.action_type),
+                                                                             item.tile,
+                                                                             item.consume_tiles)):
+                if discard.action_type == ActionType.DISCARD:
+                    options[Discard(discard.tile, True)] = action
+        elif action.action_type == ActionType.DISCARD:
+            options[Discard(action.tile)] = action
+        elif action.to_mjai() not in calls:
+            calls.add(action.to_mjai())
+            options[action] = action
+    return options
+
+
+def choices_from_observation(env, obs: Observation) -> list[Choice]:
+    return list(choice_map_from_observation(env, obs))
+
+
 @dataclass
 class River:
     tile: Tile

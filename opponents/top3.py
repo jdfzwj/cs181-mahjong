@@ -1,10 +1,14 @@
 """用 RiichiEnv 的可见局面复现 master 的 Top3 弃牌排序输入。"""
 
 from pathlib import Path
+import gzip
+import json
 
 import numpy as np
 
 from decision.policy import DiscardPolicy
+from decision.actions import TOP3_ACTION_COLUMNS, native_action_score, top3_action_features
+from decision.predictors import load_predictor
 from decision.state import TurnView
 from simulator.rules.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
 from simulator import Discard
@@ -78,12 +82,13 @@ def features(view: TurnView) -> np.ndarray:
 class Top3(DiscardPolicy):
     """沿用 master 的两层 ReLU、限幅残差和四项先验，取合法动作最高分。"""
 
-    def __init__(self, layers: tuple, prior: np.ndarray):
+    def __init__(self, layers: tuple, prior: np.ndarray, action_model=None):
         self.layers = layers
         self.prior = prior
+        self.action_model = action_model
 
     @classmethod
-    def load(cls, checkpoint: Path) -> "Top3":
+    def load(cls, checkpoint: Path, action_checkpoint: Path | None = None) -> "Top3":
         # 父进程读取一次。对局子进程只需 NumPy 即可推理。
         import torch
 
@@ -99,7 +104,15 @@ class Top3(DiscardPolicy):
         if not all(np.isfinite(a).all() for a in arrays.values()):
             raise ValueError("Top3 权重含非有限值")
         layers = tuple((arrays[f"net.{i}.weight"].T.copy(), arrays[f"net.{i}.bias"]) for i in (0, 2, 4))
-        return cls(layers, arrays["prior.weight"][0])
+        action_model = None
+        if action_checkpoint is not None:
+            opener = gzip.open if action_checkpoint.suffix == ".gz" else open
+            with opener(action_checkpoint, "rt", encoding="utf8") as stream:
+                record = json.load(stream)
+            if tuple(record.get("features", ())) != TOP3_ACTION_COLUMNS:
+                raise ValueError("Top3 全动作权重的特征版本不匹配")
+            action_model = load_predictor(record["model"], record["columns"], 2)
+        return cls(layers, arrays["prior.weight"][0], action_model)
 
     def scores(self, rows: np.ndarray) -> np.ndarray:
         hidden = rows
@@ -113,3 +126,18 @@ class Top3(DiscardPolicy):
         if len(view.actions) == 1:
             return view.actions[0]
         return view.actions[int(self.scores(features(view)).argmax())]
+
+    def choose_all(self, game, native, discards):
+        candidates = []
+        if discards:
+            view = TurnView.from_position(game)
+            scores = self.scores(features(view))
+            candidates.extend((float(score), 1, action) for score, action in zip(scores, view.actions, strict=True))
+        if native:
+            if self.action_model is not None:
+                rows = top3_action_features(game, native)
+                scores = np.log(np.clip(self.action_model.predict(rows)[:, 1], 1e-5, 1.0))
+                candidates.extend((float(score), 0, action) for score, action in zip(scores, native, strict=True))
+            else:
+                candidates.extend((native_action_score(game, action), 0, action) for action in native)
+        return max(candidates, key=lambda item: (item[0], item[1], repr(item[2])))[2] if candidates else None

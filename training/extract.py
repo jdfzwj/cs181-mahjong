@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
+from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
 from decision.leaf import BASE, EVENTS
 from replay.houou import REVISION, iter_games
 
@@ -52,7 +53,7 @@ def extract(job):
     path, games = job
     manifest = [(g.deal, g.game_id, g.source) for g in games]
     stats = Counter()
-    columns = {k: [] for k in ("tenpai", "rank", "danger", "leaf", "events", "pay")}
+    columns = {k: [] for k in ("tenpai", "rank", "danger", "leaf", "events", "pay", "action", "top3_action")}
     t_offset = r_offset = 0
     for g in games:
         sample = samples_from_game(g)
@@ -65,6 +66,8 @@ def extract(job):
         columns["tenpai"].append(sample.tenpai)
         columns["rank"].append(sample.rank)
         columns["pay"].extend(sample.amounts)
+        columns["action"].append(sample.actions)
+        columns["top3_action"].append(sample.top3_actions)
         for key, p, soon in sample.events:
             event = EVENTS.index(p.event)
             columns["events"].append((*key, event if soon else 0, event, p.receiver, p.repeats,
@@ -76,9 +79,11 @@ def extract(job):
                                     following + r_offset if following >= 0 else -1, final))
         t_offset += len(sample.tenpai)
         r_offset += len(sample.rank)
-    for k in ("tenpai", "rank", "danger"):
+    for k in ("tenpai", "rank", "danger", "action", "top3_action"):
         columns[k] = np.concatenate(columns[k])
-    for k, width, dtype in (("leaf", len(BASE) + 6, "f4"), ("events", 21, "i4"), ("pay", 4, "i4")):
+    for k, width, dtype in (("leaf", len(BASE) + 6, "f4"), ("events", 21, "i4"),
+                            ("pay", 11, "f4"), ("action", len(ACTION_COLUMNS) + 1, "f4"),
+                            ("top3_action", len(TOP3_ACTION_COLUMNS) + 1, "f4")):
         columns[k] = np.asarray(columns[k], dtype=dtype).reshape(-1, width)
     if len(columns["leaf"]) != len(columns["events"]):
         raise ValueError("结算和叶子行错位")
@@ -103,7 +108,8 @@ def main():
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=3, revision=REVISION, inputs={p.name: digest(p) for p in files}, features=BASE,
+    config = dict(version=4, revision=REVISION, inputs={p.name: digest(p) for p in files},
+                  features={"leaf": BASE, "action": ACTION_COLUMNS},
                   splits=[args.train, args.val, args.holdout], batch=args.batch)
     header = args.output / "config.json"
     text = json.dumps(config, indent=2)

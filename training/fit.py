@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from decision.events import EventTable
+from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
+from decision.payment import PAYMENT_VALUES
 from decision.leaf import EVENTS
 from decision.model import PlanningModel, schema_v2
 from decision.predictors import load_predictor
@@ -18,7 +20,9 @@ from simulator.settlement import Payment
 from .extract import PARTS, digest
 from .stream import read, train, measure, targets
 
-CLASSES = {"tenpai": 2, "rank": 4, "ron": 2, "points": None, "value": None, "event": len(EVENTS)}
+CLASSES = {"tenpai": 2, "rank": 4, "ron": 2, "action": 2, "top3_action": 2,
+           "pay": len(PAYMENT_VALUES),
+           "points": None, "value": None, "event": len(EVENTS)}
 
 
 def save(path, obj):
@@ -113,7 +117,7 @@ def main():
         print("fold", fold, "targets", flush=True)
     for path in val + holdout:
         targets(path, ready, rank)
-    for name in ("points", "value", "event", "ron"):
+    for name in ("points", "value", "event", "ron", "action", "top3_action", "pay"):
         select(name)
     for name, classes in CLASSES.items():
         info = report["models"][name]
@@ -121,7 +125,12 @@ def main():
         info["holdout"] = measure(holdout, name, pred, classes)
     save(out / "metrics.json", report)
     models["events"] = distributions(fit)
+    models["payment"] = dict(model=models["pay"], values=PAYMENT_VALUES,
+                              columns=report["models"]["pay"]["columns"])
     save(out / "planning.json.gz", dict(version=2, training=setup, features=schema_v2(), models=models))
+    save(out / "top3-action.json.gz", dict(version=1, features=TOP3_ACTION_COLUMNS,
+                                            columns=report["models"]["top3_action"]["columns"],
+                                            model=models["top3_action"]))
     PlanningModel.load(out / "planning.json.gz")
     print("权重和报告已保存", out, flush=True)
 

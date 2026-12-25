@@ -63,7 +63,7 @@ class EventTable:
             else:
                 self.continues[group] += count
 
-    def record_ron(self, dealer: bool, riichi: bool, points: int, indicators: int = 1) -> None:
+    def record_ron(self, dealer: bool, riichi: bool, points: int, indicators: int = 1, *_) -> None:
         if points > 0:
             self.payments[int(dealer), int(riichi)][points] += 1
             self.payments[int(dealer), int(riichi), min(3, indicators)][points] += 1
