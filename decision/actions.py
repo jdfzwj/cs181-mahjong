@@ -149,6 +149,10 @@ def native_action_score(position: Position, action: Action) -> float:
     action_type = action.action_type
     if action_type == ActionType.PASS:
         return -0.25
+    if action_type in (ActionType.RON, ActionType.TSUMO):
+        return 2.0
+    if action_type == ActionType.KYUSHU_KYUHAI:
+        return 0.75
     if action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
         return -0.9 * distance + 0.35 * (distance < base) - 0.15 * (distance == base)
     if action_type in (ActionType.ANKAN, ActionType.KAKAN):

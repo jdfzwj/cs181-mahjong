@@ -19,12 +19,12 @@ class DiscardPolicy(ABC):
 
     def react(self, game: Position) -> Choice:
         native = [a for a in game.actions if isinstance(a, Action)]
-        for action in native:
-            if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
-                return action
         combined = self.choose_all(game, native, game.discards)
         if combined is not None:
             return combined
+        for action in native:
+            if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
+                return action
         if native:
             choice = self.choose_native(game, native)
             if choice is not None:

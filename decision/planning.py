@@ -329,6 +329,8 @@ class PlanningDiscard(DiscardPolicy):
         return _Search(self.model, self.config, self.objective, view.player, explain).run(view)
 
     def _native_value(self, game: Position, action: Action) -> float:
+        if action.action_type in (ActionType.RON, ActionType.TSUMO):
+            return 1.5
         score = native_action_score(game, action)
         if self.model.leaf is not None:
             view = TurnView.from_position(game)

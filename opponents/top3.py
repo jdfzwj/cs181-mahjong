@@ -128,6 +128,10 @@ class Top3(DiscardPolicy):
         return view.actions[int(self.scores(features(view)).argmax())]
 
     def choose_all(self, game, native, discards):
+        terminal = next((action for action in native
+                         if str(action.action_type).split(".")[-1] in ("RON", "TSUMO")), None)
+        if terminal is not None:
+            return terminal
         if self.action_model is not None and (native or discards):
             choices = [*native, *discards]
             rows = top3_action_features(game, choices)
