@@ -29,13 +29,29 @@ SEAT_COLUMNS = len(SEAT_FEATURES)
 def collect(games: list[GameLog], workers: int, name: str) -> dict:
     x = {key: [] for key in ("threat", "tenpai", "rank", "events", "amounts")}
     stats = Counter()
+    table = EventTable() if name == "train" else None
     sources = Counter(game.source for game in games)
 
     def read(results):
         for i, sample in enumerate(results, 1):
             stats.update(sample.stats)
-            for column, batch in x.items():
-                batch.append(getattr(sample, column))
+            x["tenpai"].append(sample.tenpai)
+            x["rank"].append(sample.rank)
+            t = sample.threat
+            if table is None:
+                x["threat"].append(t)
+                x["events"].extend(sample.events)
+            else:
+                # 条件荣和仅用听牌行拟合。其余候选只累加基线频数。
+                riichi = t[:, SEAT_COLUMNS] == 1
+                stats.update(candidates=len(t), ron=int(t[:, -1].sum()), riichi=int(riichi.sum()),
+                             riichi_ron=int(t[riichi, -1].sum()), events=len(sample.events),
+                             terminal=sum(soon for _, _, soon in sample.events))
+                x["threat"].append(t[t[:, -2] == 1][:, [*range(t.shape[1] - 2), -1]])
+                for row in sample.events:
+                    table.record(*row)
+                for amount in sample.amounts:
+                    table.record_ron(*amount)
             if i % 50 == 0 or i == len(games):
                 print(f"{name} {i}/{len(games)} 场 · 有效选择 {stats['decisions']}", flush=True)
 
@@ -44,10 +60,10 @@ def collect(games: list[GameLog], workers: int, name: str) -> dict:
             read(executor.map(samples_from_game, games, chunksize=2))
     else:
         read(map(samples_from_game, games))
-    x.update({key: np.concatenate(x[key]) for key in ("threat", "tenpai", "rank")})
-    x.update({key: [item for batch in x[key] for item in batch] for key in ("events", "amounts")})
+    for key in ("threat", "tenpai", "rank"):
+        x[key] = np.concatenate(x.pop(key))
     return {
-        **x, "stats": dict(stats), "sources": dict(sources),
+        **x, "stats": dict(stats), "sources": dict(sources), "table": table,
         "manifest": [(game.game_id, game.deal) for game in games],
     }
 
@@ -79,9 +95,11 @@ def evaluate(data: dict, models: tuple, rate: dict, events: EventModel) -> dict:
     report = {key: data[key] for key in ("stats", "sources", "manifest")}
     report["tenpai_non_riichi"] = binary(t[:, -1], ready.predict(t[:, :-1])[:, 1], rate["tenpai"])
     in_riichi = d[:, SEAT_COLUMNS] == 1
-    p = ready.predict(d[:, :SEAT_COLUMNS])[:, 1]
+    def positive(model, x):
+        return np.concatenate([model.predict(x[i:i+65536])[:, 1] for i in range(0, len(x), 65536)])
+    p = positive(ready, d[:, :SEAT_COLUMNS])
     p[in_riichi] = 1.0
-    condition = ron.predict(d[:, :-2])[:, 1]
+    condition = positive(ron, d[:, :-2])
     can_ron = p * condition
     conditional_test = d[:, -2] == 1
     report["ron_given_tenpai"] = binary(d[conditional_test, -1], condition[conditional_test], rate["conditional"])
@@ -122,35 +140,31 @@ def main() -> None:
         parser.error("模型与报告需要两个尚未存在的路径")
 
     split_names = ("train", "val", "test")
-    groups = select_games(args.train, args.val, args.test, path=args.parquet, shards=args.shards)
+    groups = select_games(args.train, args.val, args.test, path=args.parquet, shards=args.shards,
+                          eligible=lambda game: not game.policy_validation)
     train, val, test = [collect(games, args.workers, key) for key, games in zip(split_names, groups, strict=True)]
     print("拟合顺位和逐家风险", flush=True)
     tenpai, fit_ready = select(train["tenpai"], val["tenpai"], 2, args.l2)
-    conditional_train, conditional_val = [
-        data["threat"][data["threat"][:, -2] == 1][:, [*range(data["threat"].shape[1] - 2), -1]]
-        for data in (train, val)
-    ]
+    conditional_train = train["threat"]
+    t = val["threat"]
+    conditional_val = t[t[:, -2] == 1][:, [*range(t.shape[1] - 2), -1]]
     ron, fit_ron = select(conditional_train, conditional_val, 2, args.l2)
     rank, fit_rank = select(train["rank"], val["rank"], 4, args.l2)
 
-    table = EventTable()
-    for row in train["events"]:
-        table.record(*row)
-    for amount in train["amounts"]:
-        table.record_ron(*amount)
-    events_data = table.dump()
+    events_data = train.pop("table").dump()
     events = EventModel(events_data)
-    t = train["threat"]
-    in_riichi = t[:, SEAT_COLUMNS] == 1
+    stats = train["stats"]
     rate = {
         "tenpai": float(train["tenpai"][:, -1].mean()),
-        "conditional": float(conditional_train[:, -1].mean()), "ron": float(t[:, -1].mean()),
-        "riichi": float(t[in_riichi, -1].mean()), "other": float(t[~in_riichi, -1].mean()),
-        "terminal": sum(soon for _, _, soon in train["events"]) / len(train["events"]),
+        "conditional": float(conditional_train[:, -1].mean()), "ron": stats["ron"] / stats["candidates"],
+        "riichi": stats["riichi_ron"] / stats["riichi"],
+        "other": (stats["ron"] - stats["riichi_ron"]) / (stats["candidates"] - stats["riichi"]),
+        "terminal": stats["terminal"] / stats["events"],
     }
     config = {"dataset": REPO, "revision": REVISION if args.parquet is None else None,
               "parquet": str(args.parquet) if args.parquet else None,
-              "shards": args.shards, "splits": [args.train, args.val, args.test]}
+              "shards": args.shards, "splits": [args.train, args.val, args.test],
+              "validation": "deal % 20 == 8"}
     report = {
         "config": config,
         "fit": {"tenpai": fit_ready, "ron": fit_ron, "rank": fit_rank},

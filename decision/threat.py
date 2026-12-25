@@ -68,7 +68,8 @@ class ThreatFeatures:
         return result
 
     def guaranteed_safe(self, seat: int, tile: Tile) -> bool:
-        return tile.kind in self.discarded[seat]
+        return (tile.kind in self.discarded[seat]
+                or self.pos.history.safe_after_riichi(seat, tile.kind))
 
     def danger(self, seat: int, tile: Tile) -> tuple:
         pos = self.pos

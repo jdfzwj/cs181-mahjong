@@ -1,4 +1,4 @@
-"""按雀魂规则推进四人对局，默认打完整半庄，也支持单局和东风战。
+"""按指定规则推进四人对局，默认使用雀魂半庄，凤凰卓续局使用天凤规则。
 
 Match 为每个需要行动的座位生成 Position，收齐同一时刻的选择后交给引擎裁决。
 策略用一个 Discard 同时指定立直和宣言牌，Match.step 将其拆为两步提交。
@@ -41,17 +41,18 @@ class Policy(Protocol):
 class Match:
     def __init__(self, mode: str = "hanchan", *, seed: int | None = None, kyoku: int = 0,
                  honba: int = 0, sticks: int = 0, scores: list[int] | None = None,
-                 wall: list[int] | None = None):
+                 wall: list[int] | None = None, rule: GameRule | None = None):
         if mode not in MODES:
             raise ValueError(f"未知赛制 {mode}")
         if wall is not None and sorted(wall) != list(range(136)):
             raise ValueError("牌山必须是 0 到 135 的排列")
         self.mode = mode
-        self.env = RiichiEnv(game_mode=MODES[mode], rule=GameRule.default_mjsoul(), validate_actions=True)
+        self.env = RiichiEnv(game_mode=MODES[mode], rule=rule or GameRule.default_mjsoul(), validate_actions=True)
         self.observations = self.env.reset(
             seed=seed, wall=wall, oya=kyoku % 4, round_wind=kyoku // 4, honba=honba, kyotaku=sticks, scores=scores,
         )
         self.hands: list[HandResult] = []
+        self.prefix = [[] for _ in range(4)]
         self._history = [PublicHistory() for _ in range(4)]
         self._prepare()
 
@@ -106,8 +107,8 @@ class Match:
         if not self.positions:
             raise RuntimeError("RiichiEnv 未返回行动者")
 
-    def fork_for_training(self) -> Match:
-        """复制完整引擎状态供离线反事实标签使用。策略接口从不接收该对象。"""
+    def fork(self) -> Match:
+        """从当前行动点复制引擎供配对续局和离线标注。策略只接收 Position。"""
         branch = object.__new__(Match)
         branch.mode = self.mode
         branch.env = self.env.clone()
@@ -116,6 +117,7 @@ class Match:
         branch._native = self._native
         branch._history = self._history.copy()
         branch.hands = []
+        branch.prefix = self.prefix
         return branch
 
     def step(self, choices: dict[int, Choice]) -> HandResult | None:

@@ -77,6 +77,7 @@ def read_mjai(text: str, labels: bool = True) -> tuple[list[Decision], int]:
 
 def replay_discards_before_events[T](
     events: list[dict], collect: Callable[[RiichiEnv, Position, Discard, set[int], int], T | None],
+    *, active_only: bool = False,
 ) -> list[T]:
     """在每次实打弃牌前提取样本，允许离线调用方用引擎暗手标注。"""
     env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
@@ -97,16 +98,17 @@ def replay_discards_before_events[T](
             actor, pai = event["actor"], event["pai"]
             if pending and pending["actor"] != actor:
                 raise ParseError("立直和宣言牌座位不符")
-            obs = env.get_observation(actor)
-            actions = replay_discards(obs)
-            game = Position.from_observation(obs, len(env.wall) - 14, actions, history)
-            shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
-                          and a.riichi == (pending is not None)), None)
-            if shown is None:
-                raise ParseError("牌谱弃牌不在合法候选中")
-            row = collect(env, game, shown, double, index)
-            if row is not None:
-                out.append(row)
+            if not active_only or (history.accepted and not history.accepted & (1 << actor)):
+                obs = env.get_observation(actor)
+                actions = replay_discards(obs)
+                game = Position.from_observation(obs, len(env.wall) - 14, actions, history)
+                shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
+                              and a.riichi == (pending is not None)), None)
+                if shown is None:
+                    raise ParseError("牌谱弃牌不在合法候选中")
+                row = collect(env, game, shown, double, index)
+                if row is not None:
+                    out.append(row)
             if pending:
                 if not env.discards[actor] and not any(env.melds):
                     double.add(actor)

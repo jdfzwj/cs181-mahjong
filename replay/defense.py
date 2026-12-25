@@ -15,6 +15,7 @@ from riichienv import ActionType, HandEvaluator
 from riichienv.convert import tid_to_mjai
 
 from decision.events import Payment, context
+from decision.leaf import LeafFeatures
 from decision.hanchan import RANK_FEATURES, ranks
 from decision.state import TurnView
 from decision.threat import DANGER_FEATURES, SEAT_FEATURES, ThreatFeatures
@@ -33,8 +34,9 @@ class Samples:
     tenpai: np.ndarray
     rank: np.ndarray
     events: list[tuple[tuple, Payment, bool]]
-    amounts: list[tuple[bool, bool, int]]
+    amounts: list[tuple]
     stats: dict[str, int]
+    leaves: list[tuple]
 
 
 def _waits(env, seat: int) -> set[int]:
@@ -58,7 +60,7 @@ def _capture(record: RecordedHand, last: dict[int, int], env, game, shown, _, in
     if not view.post_riichi_choice:
         return None
     features = ThreatFeatures(game)
-    seats = [seat for seat in range(4) if seat != game.player]
+    seats = [(game.player + offset) % 4 for offset in (1, 2, 3)]
     waits = {seat: _waits(env, seat) for seat in seats}
     ready = {seat: bool(waits[seat]) for seat in seats}
     tenpai = [(*features.seat(seat), ready[seat]) for seat in seats if not game.players[seat].riichi]
@@ -80,17 +82,21 @@ def _capture(record: RecordedHand, last: dict[int, int], env, game, shown, _, in
     missed = actual.difference(legal_by_tile[drawn.kind, drawn.aka])
     # 非空表示实打立即放铳或同巡多家荣和，这些样本不进入存活条件分布。
     if actual:
-        pay = [(seat == game.dealer, game.players[seat].riichi, amount)
+        pay = [(seat == game.dealer, game.players[seat].riichi, amount, len(game.indicators))
                for seat, amount in record.winner_amounts if seat in actual]
-        return threat, tenpai, None, pay, len(actual), len(missed)
+        return threat, tenpai, None, pay, len(actual), len(missed), None
     outcome = record.payment(game, index)
     key = context(game, view.describe(shown), shown.riichi)
     sample = key, outcome, last[game.player] == index
-    return threat, tenpai, sample, [], 0, 0
+    leaf = (LeafFeatures(view, features).row(shown), game.player,
+            (record.result.scores[game.player] - game.scores[game.player]) / 1000,
+            tuple(not game.players[s].riichi for s in seats))
+    return threat, tenpai, sample, [], 0, 0, leaf
 
 
 def samples_from_game(log: GameLog) -> Samples:
     stats = Counter(matches=1)
+    leaves = []
     threat, tenpai, rank_data, rows, amounts = [], [], [], [], []
     try:
         hands = list(iter_hands(log.events))
@@ -103,21 +109,29 @@ def samples_from_game(log: GameLog) -> Samples:
         stats["invalid_settlement_matches"] += 1
     else:
         final = ranks(final_scores(settled[-1]))
-        for hand, record in zip(hands, settled, strict=True):
+        for h, (hand, record) in enumerate(zip(hands, settled, strict=True)):
             stats["hands"] += 1
             rank_data.extend((*record.start.rank_features(seat), final[seat] - 1) for seat in range(4))
+            if not record.deposits:
+                continue
             last = {event["actor"]: index for index, event in enumerate(hand) if event["type"] == "dahai"}
             try:
-                collected = replay_discards_before_events(hand, partial(_capture, record, last))
+                collected = replay_discards_before_events(hand, partial(_capture, record, last), active_only=True)
             except (ParseError, ValueError, KeyError):
                 stats["invalid_replay_hands"] += 1
                 continue
             stats["decisions"] += len(collected)
-            for x, t, row, pay, wins, missed in collected:
+            for x, t, row, pay, wins, missed, leaf in collected:
                 threat.extend(x)
+                offset = len(tenpai)
                 tenpai.extend(t)
                 if row is not None:
                     rows.append(row)
+                    features, player, points, unknown = leaf
+                    indices = iter(range(offset, len(tenpai)))
+                    following = (h + 1) * 4 + player if h + 1 < len(hands) else -1
+                    leaves.append((*features, *(next(indices) if u else -1 for u in unknown),
+                                   points, following, 2.5 - final[player]))
                 amounts.extend(pay)
                 stats["observed_ron"] += wins
                 stats["missed_observed_ron"] += missed
@@ -125,5 +139,5 @@ def samples_from_game(log: GameLog) -> Samples:
         np.asarray(threat, dtype=np.float32).reshape(-1, len(DANGER_FEATURES) + 2),
         np.asarray(tenpai, dtype=np.float32).reshape(-1, len(SEAT_FEATURES) + 1),
         np.asarray(rank_data, dtype=np.float32).reshape(-1, len(RANK_FEATURES) + 1),
-        rows, amounts, dict(stats),
+        rows, amounts, dict(stats), leaves,
     )

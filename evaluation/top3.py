@@ -1,0 +1,115 @@
+"""用 RiichiEnv 的可见局面复现 master 的 Top3 弃牌排序输入。"""
+
+from pathlib import Path
+
+import numpy as np
+
+from decision.baseline import DiscardPolicy
+from decision.state import TurnView
+from riichi.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
+from simulator import Discard
+
+FEATURE_COUNT = 448
+PRIOR_COLUMNS = (437, 438, 439, 440)
+LAYER_WIDTH = 768
+
+
+def _one_hot(index: int, size: int) -> list[int]:
+    row = [0] * size
+    row[index] = 1
+    return row
+
+
+def _public_features(view: TurnView) -> tuple[list, list[int], list[int], list[set[int]]]:
+    pos = view.game
+    hero = pos.players[view.player]
+    rivers = [counts_of([item.tile for item in who.river]) for who in pos.players]
+    melds = [counts_of([tile for group in who.melds for tile in group.tiles]) for who in pos.players]
+    opponents = [(view.player + offset) % 4 for offset in (1, 2, 3)]
+    features = []
+    riichi_rivers = []
+    for seat in opponents:
+        who = pos.players[seat]
+        features.extend((*rivers[seat], *melds[seat], who.riichi, len(who.melds), len(who.river)))
+        if who.riichi:
+            riichi_rivers.append({kind for kind, seen in enumerate(rivers[seat]) if seen})
+
+    markers = counts_of(pos.indicators)
+    dora = [0] * 34
+    for marker in pos.indicators:
+        dora[next_dora(marker.kind)] += 1
+    # 原训练解析器只在通常摸牌时扣减 live，岭上摸牌不扣减。
+    kans = sum(len(group.tiles) == 4 for who in pos.players for group in who.melds)
+    features.extend((
+        *markers, *dora,
+        *(pos.scores[(view.player + i) % 4] / 25000 for i in range(4)),
+        pos.kyoku, pos.honba, pos.sticks, pos.live_count + kans,
+        view.player == pos.dealer, *_one_hot((view.player - pos.dealer) % 4, 4),
+        *_one_hot(min(pos.kyoku // 4, 3), 4), *rivers[view.player], *melds[view.player], hero.riichi,
+    ))
+    return features, dora, pos.visible_counts(), riichi_rivers
+
+
+def features(view: TurnView) -> np.ndarray:
+    """顺序沿用 master 的 top3_data._rows，向听与进张用当前 RiichiEnv 实现。"""
+    public, dora, seen, riichi_rivers = _public_features(view)
+    drawn = Tile(view.game.draw) if view.game.draw is not None else None
+    rows = []
+    for action in view.actions:
+        candidate = view.describe(action)
+        tile = candidate.tile
+        kind = tile.kind
+        counts = counts_of(candidate.hand)
+        suji = kind < 27 and any(
+            kind + off in river for river in riichi_rivers
+            for off in (-3, 3) if 0 <= kind % 9 + off < 9
+        )
+        rows.append((
+            *public, *counts, *_one_hot(kind, 34), tile.aka, action.riichi,
+            candidate.distance, candidate.ukeire / 10,
+            any(kind in river for river in riichi_rivers),
+            drawn is not None and (kind, tile.aka) == (drawn.kind, drawn.aka),
+            suji, sum(n * d for n, d in zip(counts, dora, strict=True)) / 3,
+            dora[kind], seen[kind] / 4, is_terminal_or_honor(kind), kind >= 27, len(riichi_rivers) / 3,
+        ))
+    return np.asarray(rows, dtype=np.float32)
+
+
+class Top3(DiscardPolicy):
+    """沿用 master 的两层 ReLU、限幅残差和四项先验，取合法动作最高分。"""
+
+    def __init__(self, layers: tuple, prior: np.ndarray):
+        self.layers = layers
+        self.prior = prior
+
+    @classmethod
+    def load(cls, checkpoint: Path) -> "Top3":
+        # 父进程读取一次。对局子进程只需 NumPy 即可推理。
+        import torch
+
+        state = torch.load(checkpoint, map_location="cpu", weights_only=True)
+        widths = (FEATURE_COUNT, LAYER_WIDTH, LAYER_WIDTH, 1)
+        shapes = {"prior.weight": (1, len(PRIOR_COLUMNS))}
+        for i, (d_in, d_out) in enumerate(zip(widths[:-1], widths[1:], strict=True)):
+            shapes[f"net.{2 * i}.weight"] = (d_out, d_in)
+            shapes[f"net.{2 * i}.bias"] = (d_out,)
+        if set(state) != set(shapes) or any(tuple(state[k].shape) != shape for k, shape in shapes.items()):
+            raise ValueError("权重与 master 的 Top3 网络结构不符")
+        arrays = {k: v.detach().float().contiguous().numpy().copy() for k, v in state.items()}
+        if not all(np.isfinite(a).all() for a in arrays.values()):
+            raise ValueError("Top3 权重含非有限值")
+        layers = tuple((arrays[f"net.{i}.weight"].T.copy(), arrays[f"net.{i}.bias"]) for i in (0, 2, 4))
+        return cls(layers, arrays["prior.weight"][0])
+
+    def scores(self, rows: np.ndarray) -> np.ndarray:
+        hidden = rows
+        for weights, bias in self.layers[:-1]:
+            hidden = np.maximum(hidden @ weights + bias, 0.)
+        weights, bias = self.layers[-1]
+        residual = np.tanh((hidden @ weights + bias)[:, 0]) * 6
+        return residual + rows[:, PRIOR_COLUMNS] @ self.prior
+
+    def choose(self, view: TurnView) -> Discard:
+        if len(view.actions) == 1:
+            return view.actions[0]
+        return view.actions[int(self.scores(features(view)).argmax())]

@@ -33,6 +33,11 @@ class GameLog:
         bucket = int(self.deal, 16) % 10
         return "test" if bucket == 9 else "val" if bucket == 8 else "train"
 
+    @property
+    def policy_validation(self) -> bool:
+        """将 val 的一半留给整套决策策略，另一半用于子模型调参。"""
+        return int(self.deal, 16) % 20 == 18
+
 
 def _files(path: str | Path | None) -> tuple[list, Callable]:
     if path:
@@ -101,6 +106,7 @@ def iter_games(path: str | Path | None = None) -> Iterator[GameLog]:
 def select_games(
     train: int, val: int = 8, test: int = 4,
     *, exclude: Iterable[str] = (), path: str | Path | None = None, shards: int = 1,
+    eligible: Callable[[GameLog], bool] | None = None,
 ) -> tuple[list[GameLog], list[GameLog], list[GameLog]]:
     """按固定分区取样，扩充训练集时不挪用验证、测试牌谱。"""
     limits = {"train": train, "val": val, "test": test}
@@ -117,10 +123,14 @@ def select_games(
         inputs = [unique_games(_file_rows([file], opener)) for file in files]
     for i, stream in enumerate(inputs, 1):
         targets = {split: (i * limit) // len(inputs) for split, limit in limits.items()}
+        if all(len(groups[split]) == n for split, n in targets.items()):
+            continue
         try:
             for game in stream:
                 group = groups[game.split]
                 if game.game_id in blocked or game.deal in blocked or len(group) == targets[game.split]:
+                    continue
+                if eligible is not None and not eligible(game):
                     continue
                 group.append(game)
                 blocked.add(game.deal)

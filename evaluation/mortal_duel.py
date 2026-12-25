@@ -1,6 +1,6 @@
-"""让一个受测策略与三家 Mortal S42 打完整半庄，报告每场成绩和总体表现。
+"""四家 Mortal S42 开局，比较原席位与单家立直后接管该席位的完整半庄结果。
 
-play 运行单场对战。命令行通过 --policy 指定策略类或工厂，逐场递增种子并轮换受测座位。
+play 保留自定义策略整场对战接口。命令行默认运行配对接管，每个种子轮换四席。
 用 --output 将报告写入新的 JSON 文件。
 """
 
@@ -12,9 +12,14 @@ import json
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
+from time import perf_counter_ns
+
+import numpy as np
+from riichienv import Action, ActionType, GameRule
 
 from Mortal.mortal import MortalTeacher
-from simulator import Choice, Match, Policy, Position
+from decision import TurnView
+from simulator import Choice, Discard, Match, Policy, Position
 
 from .benchmark import play_match
 from .metrics import summarize
@@ -30,6 +35,85 @@ class MortalSeat:
     def react(self, position: Position) -> Choice:
         obs = self.match.observations[position.player]
         return self.teacher.choose(obs, position.actions)
+
+
+class TakeoverSeat(MortalSeat):
+    """仅替换本家主动弃牌。Mortal 继续处理鸣牌、和牌和下一局的开局。"""
+
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy):
+        super().__init__(match, teacher)
+        self.agent = agent
+        self.active = False
+        self.times = []
+        self.depths = []
+        self.threats = []
+        self.triggered = 0
+        self.first_prefix = None
+
+    def react(self, position: Position) -> Choice:
+        seat = position.player
+        if not position.discards or not position.history.accepted:
+            return super().react(position)
+        view = TurnView.from_position(position)
+        if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
+            return super().react(position)
+        if any(isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
+               for a in position.actions):
+            chosen = super().react(position)
+            if not isinstance(chosen, Discard):
+                return chosen
+            if chosen.riichi:
+                # 宣言已送入会话，不能再用实验策略撤回。
+                return chosen
+        else:
+            self.teacher.observe(self.match.observations[seat], act=False)
+        if not self.active:
+            self.triggered += 1
+            self.active = True
+            if self.first_prefix is None:
+                self.first_prefix = prefix_digest(self.match.env.mjai_log)
+        begin = perf_counter_ns()
+        action = self.agent.choose(view) if hasattr(self.agent, "choose") else self.agent.react(position)
+        self.times.append((perf_counter_ns() - begin) / 1e6)
+        plan = getattr(self.agent, "last_plan", None)
+        if plan:
+            self.depths.append(plan.depth)
+        self.threats.append(position.history.accepted.bit_count())
+        if isinstance(action, Discard) and action.riichi:
+            self.teacher.declare(seat, act=False)
+        return action
+
+    def on_hand_end(self, seat: int, score: int):
+        self.active = False
+        callback = getattr(self.agent, "on_hand_end", None)
+        if callback:
+            callback(seat, score)
+
+
+def prefix_digest(events):
+    return len(events), hashlib.sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
+
+
+def paired_game(teacher, seed, make):
+    teacher.open()
+    base = Match(seed=seed, rule=GameRule.default_tenhou())
+    base.play([MortalSeat(base, teacher) for _ in range(4)])
+    ranks = base.env.ranks()
+    rows = []
+    for seat in range(4):
+        teacher.open()
+        match = Match(seed=seed, rule=GameRule.default_tenhou())
+        hero = TakeoverSeat(match, teacher, make())
+        row = play_match(match, hero, [MortalSeat(match, teacher) for _ in range(3)], hero_seat=seat)
+        if hero.first_prefix:
+            length, _ = hero.first_prefix
+            if prefix_digest(base.env.mjai_log[:length]) != hero.first_prefix:
+                raise RuntimeError(f"接管前两组未对齐 {seed=} {seat=}")
+        elif match.env.mjai_log != base.env.mjai_log:
+            raise RuntimeError("未接管场次与四家 Mortal 对局不一致")
+        rows.append({**row, "seed": seed, "control_rank": ranks[seat], "control_score": base.scores[seat],
+                     "takeover_hands": hero.triggered, "takeover_ms": hero.times, "depths": hero.depths})
+    return rows
 
 
 def play(
@@ -75,7 +159,7 @@ def build_policy(factory: Callable[..., Policy], checkpoint: Path | None, **opti
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--policy", default="decision:Greedy", help="策略类或工厂函数，格式为 模块:名称"
+        "--policy", required=True, help="策略类或工厂函数，格式为 模块:名称"
     )
     parser.add_argument(
         "--checkpoint",
@@ -84,12 +168,12 @@ def main() -> None:
     )
     parser.add_argument("--output", type=Path, help="可选的 JSON 报告路径，默认只打印")
     parser.add_argument("--policy-options", default="{}", help="传给策略工厂的 JSON 关键字参数")
-    parser.add_argument("--games", type=int, default=4, help="半庄数。座位依次轮换")
+    parser.add_argument("--games", type=int, default=4, help="受测半庄数，每个种子轮换四席")
     parser.add_argument("--start", type=int, default=18100)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     args = parser.parse_args()
-    if args.games < 1 or args.start < 0:
-        parser.error("半庄数需为正数，起始种子需非负")
+    if args.games < 1 or args.games % 4 or args.start < 0:
+        parser.error("半庄数需为 4 的正整数倍，起始种子需非负")
     try:
         options = json.loads(args.policy_options)
     except json.JSONDecodeError as exc:
@@ -119,15 +203,23 @@ def main() -> None:
     torch.set_num_threads(1)
     teacher = MortalTeacher(device=args.device)
     rows = []
-    for index in range(args.games):
-        seed = args.start + index
-        seat = index % 4
-        agent = build_policy(factory, args.checkpoint, **options)
-        row = play(agent, seed=seed, hero_seat=seat, teacher=teacher)
-        rows.append(row)
-        print(json.dumps(row), flush=True)
+    for seed in range(args.start, args.start + args.games // 4):
+        batch = paired_game(teacher, seed, lambda: build_policy(factory, args.checkpoint, **options))
+        rows.extend(batch)
+        print(seed, [row["hero_rank"] for row in batch], sum(row["takeover_hands"] for row in batch), flush=True)
+    times = [t for row in rows for t in row["takeover_ms"]]
+    delta = np.array([row["hero_rank"] - row["control_rank"] for row in rows]).reshape(-1, 4).mean(axis=1)
+    ci = None
+    if len(delta) > 1:
+        bootstrap = np.random.default_rng(181).choice(delta, size=(4000, len(delta))).mean(axis=1)
+        ci = np.quantile(bootstrap, [0.025, 0.975]).tolist()
     report = {
-        "protocol": "受测策略对三家 Mortal S42。RiichiEnv 雀魂四麻半庄，逐场轮换座位。",
+        "protocol": "四家 Mortal S42 开局。单家立直后固定一席接管主动弃牌，逐局重置。每种子四席轮换。",
+        "control_mean_rank": 2.5, "control_fourth_rate": 0.25, "seed_blocks": len(delta),
+        "rank_change": float(delta.mean()), "bootstrap_95_ci": ci,
+        "takeover": {"hands": sum(r["takeover_hands"] for r in rows), "decisions": len(times),
+                     "p50_ms": float(np.median(times)) if times else None,
+                     "p95_ms": float(np.percentile(times, 95)) if times else None},
         "policy": args.policy,
         "policy_options": options,
         "mortal_device": args.device,
@@ -137,7 +229,7 @@ def main() -> None:
         "note": "小样本用于先检查引擎与模型实战兼容并观察结果，不代表强度结论。",
     }
     result = json.dumps(report, ensure_ascii=False, indent=2)
-    print(result, flush=True)
+    print({k: report[k] for k in ("hero_mean_rank", "hero_fourth_rate", "bootstrap_95_ci", "takeover")})
     if args.output is not None:
         args.output.parent.mkdir(exist_ok=True, parents=True)
         with args.output.open("x", encoding="utf-8") as stream:

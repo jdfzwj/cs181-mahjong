@@ -1,0 +1,143 @@
+"""按整场切分的磁盘批次训练。提升树分批拟合，按训练行数加权集成。"""
+
+import numpy as np
+from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
+
+from decision.hanchan import RANK_UTILITY
+from decision.predictors import load_predictor
+from .model_selection import export_trees, errors
+from .logistic import scores
+from .fit import calibration
+
+
+def read(path, name):
+    with np.load(path) as data:
+        if name in ("tenpai", "rank"):
+            m = data[name]
+            return m[:, :-1], m[:, -1].astype(int)
+        if name == "ron":
+            m = data["danger"]
+            if not path.name.startswith("train"):
+                m = m[m[:, -2] == 1]
+            return m[:, :-2], m[:, -1].astype(int)
+    with np.load(path.parent / "targets" / path.name) as data:
+        return data["x"], data[name]
+
+
+def targets(path, ready, rank):
+    with np.load(path) as data:
+        rows, t, r = data["leaf"], data["tenpai"], data["rank"]
+        x = rows[:, :-3].copy()
+        indices = x[:, -3:].astype(int)
+        p = np.ones(len(t) + 1)
+        p[:-1] = ready.predict(t[:, :-1])[:, 1]
+        x[:, -3:] = p[indices]
+        following = rows[:, -2].astype(int)
+        continuing = following >= 0
+        label = rows[:, -1].copy()
+        value = rank.predict(r[:, :-1]) @ RANK_UTILITY
+        label[continuing] = value[following[continuing]]
+        dest = path.parent / "targets" / path.name
+        dest.parent.mkdir(exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        with tmp.open("wb") as f:
+            np.savez(f, x=x, points=rows[:, -3], value=label, event=data["events"][:, 6].astype(int))
+        tmp.replace(dest)
+
+
+def blocks(paths, name, size):
+    rows, labels, n = [], [], 0
+    for path in paths:
+        x, y = read(path, name)
+        rows.append(x)
+        labels.append(y)
+        n += len(x)
+        if n >= size:
+            yield np.concatenate(rows), np.concatenate(labels)
+            rows, labels, n = [], [], 0
+    if n:
+        yield np.concatenate(rows), np.concatenate(labels)
+
+
+def train(paths, name, classes, *, rounds, block_size):
+    trees, counts = [], []
+    gram = rhs = None
+    # 分类采用小批量 Adam 优化带 L2 的多项 Logistic，标准化参数仅来自训练集。
+    for path in paths:
+        x, y = read(path, name)
+        if gram is None:
+            d = x.shape[1]
+            gram = np.zeros((d + 1, d + 1))
+            rhs = np.zeros(d + 1)
+        precise = x.astype(np.float64)
+        gram[:-1, :-1] += precise.T @ precise
+        gram[:-1, -1] += x.sum(axis=0, dtype=float)
+        gram[-1, -1] += len(x)
+        if classes is None:
+            rhs[:-1] += precise.T @ y
+            rhs[-1] += y.sum(dtype=float)
+    n = gram[-1, -1]
+    center = gram[:-1, -1] / n
+    cov = gram[:-1, :-1] - n * np.outer(center, center)
+    scale = np.sqrt(np.maximum(np.diag(cov) / n, 0)).clip(0.03)
+    base = {"center": center.tolist(), "scale": scale.tolist()}
+    if classes is None:
+        coef = np.linalg.solve(cov + np.diag(30 * scale**2), rhs[:-1] - center * rhs[-1])
+        linear = dict(kind="linear", data=dict(base, coef=(coef * scale).tolist(), bias=float(rhs[-1] / n)))
+    else:
+        weights = np.zeros((d + 1, classes), dtype=np.float32)
+        m, v, step = 0., 0., 0
+        rng = np.random.default_rng(181)
+        for epoch, lr in enumerate((0.015, 0.004, 0.001)):
+            for i in rng.permutation(len(paths)):
+                x, y = read(paths[i], name)
+                z = np.empty((len(x), d + 1), dtype="f4")
+                z[:, :-1] = (x - center) / scale
+                z[:, -1] = 1
+                for start in range(0, len(x), 4096):
+                    b = z[start:start+4096]
+                    logits = b @ weights
+                    logits -= logits.max(axis=1, keepdims=True)
+                    np.exp(logits, out=logits)
+                    logits /= logits.sum(axis=1, keepdims=True)
+                    logits[np.arange(len(b)), y[start:start+4096]] -= 1
+                    grad = b.T @ logits / len(b)
+                    grad[:-1] += 0.001 * weights[:-1]
+                    step += 1
+                    m = 0.9 * m + 0.1 * grad
+                    v = 0.999 * v + 0.001 * grad**2
+                    weights -= lr * (m / (1 - .9**step)) / (np.sqrt(v / (1 - .999**step)) + 1e-7)
+            print(name, "logistic", epoch + 1, flush=True)
+        linear = dict(kind="logistic", data=dict(base, coef=weights.tolist()))
+    for x, y in blocks(paths, name, block_size):
+        cls = HistGradientBoostingClassifier if classes else HistGradientBoostingRegressor
+        estimator = cls(max_iter=rounds, max_leaf_nodes=15, max_depth=5, max_bins=64,
+                        min_samples_leaf=80, early_stopping=False, l2_regularization=4,
+                        learning_rate=0.15, random_state=181).fit(x, y)
+        tree = export_trees(estimator, bool(classes))
+        if classes and len(estimator.classes_) != classes:
+            tree = dict(kind="projected", data=dict(labels=estimator.classes_.tolist(), predictor=tree))
+        check = load_predictor(tree, d, classes).predict(x[:500])
+        if classes:
+            expected = np.zeros_like(check)
+            expected[:, estimator.classes_] = estimator.predict_proba(x[:500])
+        else:
+            expected = estimator.predict(x[:500])
+        if not np.allclose(check, expected, atol=1e-5):
+            raise RuntimeError(f"{name} 提升树导出不一致")
+        trees.append(tree)
+        counts.append(len(y))
+        print(name, "hist", sum(counts), int(n), flush=True)
+    return {linear["kind"]: linear, "hist": dict(kind="ensemble", data=dict(counts=counts, models=trees))}
+
+
+def measure(paths, name, model, classes):
+    truth, outputs = [], []
+    for path in paths:
+        x, y = read(path, name)
+        truth.append(y)
+        outputs.append(model.predict(x))
+    y, p = np.concatenate(truth), np.concatenate(outputs)
+    if classes is None:
+        return errors(y, p)
+    return {**scores(y, p), "calibration": [calibration(y == i, p[:, i]) for i in range(classes)]}

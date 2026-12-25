@@ -38,32 +38,16 @@ class HandValue:
     wins: tuple = ()
 
 
-class MoveFeatures:
-    def __init__(self, view: TurnView, opponent: ThreatModel, *, public_safety: bool = True):
+class HandFeatures:
+    def __init__(self, view: TurnView, threat: ThreatFeatures):
         self.view = view
         self.pos = pos = view.game
         self.hero = pos.players[pos.player]
-        self.actions = view.actions
-        self.tiles = [view.describe(action).tile for action in self.actions]
-        self.threat = ThreatFeatures(pos)
+        self.threat = threat
         self.riichis = [seat for seat in range(4) if seat != pos.player and pos.players[seat].riichi]
-        self.visible = self.threat.visible
-        self.ready, self.risk = opponent.estimate(pos, self.tiles)
-        for index, tile in enumerate(self.tiles):
-            for seat in self.riichis:
-                if public_safety and pos.history.safe_after_riichi(seat, tile.kind):
-                    self.risk[index, seat] = 0
-        self.any_risk = 1 - np.prod(1 - self.risk, axis=1)
-        self.risk_by_kind = {tile.kind: probability for tile, probability in zip(self.tiles, self.any_risk, strict=True)}
-        self.indices = {action: index for index, action in enumerate(self.actions)}
-        self.min_distance = min(view.describe(a).distance for a in view.actions)
+        self.visible = threat.visible
         self.doras = Counter(next_dora(t.kind) for t in pos.indicators)
         self.hand_values = {}
-        self._rows = {}
-        current = pos.scores[pos.player]
-        higher = [score - current for seat, score in enumerate(pos.scores) if seat != pos.player and score > current]
-        lower = [current - score for seat, score in enumerate(pos.scores) if seat != pos.player and score <= current]
-        self.gaps = min(lower, default=30000) / 10000, min(higher, default=30000) / 10000
 
     def hand_value(self, action: Discard) -> HandValue:
         if action in self.hand_values:
@@ -99,6 +83,23 @@ class MoveFeatures:
                                t_total / max(1, tsumo_copies), furiten, tuple(winning))
         self.hand_values[action] = result
         return result
+
+class MoveFeatures(HandFeatures):
+    def __init__(self, view: TurnView, opponent: ThreatModel, *, public_safety: bool = True):
+        pos = view.game
+        super().__init__(view, ThreatFeatures(pos))
+        self.actions = view.actions
+        self.tiles = [view.describe(action).tile for action in self.actions]
+        self.ready, self.risk = opponent.estimate(pos, self.tiles)
+        self.any_risk = 1 - np.prod(1 - self.risk, axis=1)
+        self.risk_by_kind = {tile.kind: probability for tile, probability in zip(self.tiles, self.any_risk, strict=True)}
+        self.indices = {action: index for index, action in enumerate(self.actions)}
+        self.min_distance = min(view.describe(a).distance for a in view.actions)
+        self._rows = {}
+        current = pos.scores[pos.player]
+        higher = [score - current for seat, score in enumerate(pos.scores) if seat != pos.player and score > current]
+        lower = [current - score for seat, score in enumerate(pos.scores) if seat != pos.player and score <= current]
+        self.gaps = min(lower, default=30000) / 10000, min(higher, default=30000) / 10000
 
     def row(self, action: Discard) -> tuple[float, ...]:
         if action in self._rows:

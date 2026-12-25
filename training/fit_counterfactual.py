@@ -42,18 +42,23 @@ def main() -> None:
     args = parser.parse_args()
     if args.report == args.model or any(p.exists() for p in (args.model, args.report)):
         parser.error("模型和报告需为两个新路径")
-    sources, batches = [], []
+    sources, batches, seen = [], [], set()
     for filename in args.input:
         with np.load(filename, allow_pickle=False) as data:
             if list(data["features"]) != list(FEATURES) or list(data["metadata"]) != list(METADATA):
                 raise ValueError("特征与候选数据版本不兼容")
             sources.append(json.loads(str(data["config"])))
-            batches.append(data["rows"])
+            deals = list(data["deals"])
+            if seen.intersection(deals) or len(set(deals)) != len(deals):
+                raise ValueError("反事实数据重复使用了同一半庄")
+            batch = data["rows"]
+            batch[:, 0] += len(seen)
+            seen.update(deals)
+            batches.append(batch)
     rows = np.concatenate(batches)
-    seed = rows[:, 0].astype(np.int64)
-    bucket = (seed * 2654435761 % 2**32) % 10
+    bucket = rows[:, METADATA.index("split")]
     safe = rows[:, METADATA.index("immediate")] == 0
-    train, val, test = [rows[mask & safe] for mask in (bucket < 8, bucket == 8, bucket == 9)]
+    train, val, test = [rows[(bucket == i) & safe] for i in range(3)]
     if min(len(train), len(val), len(test)) == 0:
         raise ValueError("训练、验证和测试分区都必须有样本，请增加反事实采集场数")
     x, xv, xt = (data[:, len(METADATA):] for data in (train, val, test))

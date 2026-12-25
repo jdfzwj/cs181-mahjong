@@ -7,7 +7,5 @@
 from .agent import Expectimax, PostRiichi
 from .baseline import DiscardPolicy, DiscardPrior, Greedy, RandomPolicy
 from .state import TurnView
-from .choice import ChoiceModel, ChoicePostRiichi, HybridPostRiichi
 
-__all__ = ["ChoiceModel", "ChoicePostRiichi", "DiscardPolicy", "DiscardPrior", "Expectimax", "Greedy",
-           "HybridPostRiichi", "PostRiichi", "RandomPolicy", "TurnView"]
+__all__ = ["DiscardPolicy", "DiscardPrior", "Expectimax", "Greedy", "PostRiichi", "RandomPolicy", "TurnView"]

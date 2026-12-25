@@ -8,31 +8,30 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
-from decision import Greedy, PostRiichi, TurnView
+from decision import TurnView
 from decision.guarded import GuardedDiscard
 from decision.hanchan import RANK_UTILITY, Table
 from decision.hand_features import FEATURES, MoveFeatures
 from decision.model import PlanningModel
+from replay.houou import GameLog, select_games
+from replay.takeover import scenarios
 from simulator import Discard, Match
 
 CLASSES = ("hero_tsumo", "hero_ron", "hero_deal", "other_tsumo", "sideways", "draw", "abort")
 CONTINUE = len(CLASSES)
-METADATA = ("seed", "group", "seat", "behavior", "immediate", "short", "outcome", "net", "value")
+METADATA = ("game", "hand", "seat", "split", "immediate", "short", "outcome", "net", "value")
 _MODEL = None
-_PROB = None
 
 
-def _initialize(checkpoint: Path, probability: float):
-    global _MODEL, _PROB
+def _initialize(checkpoint: Path):
+    global _MODEL
     _MODEL = PlanningModel.load(checkpoint)
-    _PROB = probability
 
 
 def classify(hand, player, live: int) -> str:
@@ -49,11 +48,6 @@ def classify(hand, player, live: int) -> str:
     return "draw" if live <= 0 else "abort"
 
 
-def choose_policies(mode: int) -> list:
-    # 两种不同的攻防强度，避免候选标签只拟合完全进攻的对手。
-    return [Greedy() if mode == 0 or seat % 2 else PostRiichi(GuardedDiscard()) for seat in range(4)]
-
-
 def settle(branch: Match, player: int) -> float:
     if branch.finished:
         return 2.5 - branch.env.ranks()[player]
@@ -62,7 +56,7 @@ def settle(branch: Match, player: int) -> float:
 
 
 def _play_from(match: Match, agents: list, player: int, action, table: Table):
-    branch = match.fork_for_training()
+    branch = match.fork()
     before = branch.live_count
     result = branch.step({player: action})
     immediate = False
@@ -84,67 +78,70 @@ def _play_from(match: Match, agents: list, player: int, action, table: Table):
             settle(branch, player))
 
 
-def _one(seed: int) -> np.ndarray:
-    rng = random.Random(seed)
-    match = Match(seed=seed)
-    mode = seed % 2
-    agents = choose_policies(mode)
+def _one(job: tuple[int, GameLog, int]) -> tuple[np.ndarray, Counter]:
+    number, game, seed = job
+    split = ("train", "val", "test").index(game.split)
+    stats = Counter()
+    agents = [GuardedDiscard() for _ in range(4)]
     rows = []
-    group = 0
-    while not match.finished:
-        first = next(iter(match.positions.values()))
-        if len(match.positions) == 1 and first.discards and rng.random() < _PROB:
-            view = TurnView.from_position(first)
-            if view.post_riichi_choice:
-                features = MoveFeatures(view, _MODEL.threat)
-                table = Table.from_position(first)
-                for action in view.actions:
-                    row = features.row(action)
-                    end = _play_from(match, agents, view.player, action, table)
-                    rows.append((seed, group, view.player, mode, *end, *row))
-                group += 1
-        match.step({seat: agents[seat].react(pos) for seat, pos in match.positions.items()})
-    return np.asarray(rows, dtype=np.float32).reshape(-1, len(METADATA) + len(FEATURES))
+    for case in scenarios(game, seed, stats):
+        first = case.match.positions[case.seat]
+        view = TurnView.from_position(first)
+        features = MoveFeatures(view, _MODEL.threat)
+        table = Table.from_position(first)
+        for action in view.actions:
+            row = features.row(action)
+            end = _play_from(case.match, agents, case.seat, action, table)
+            rows.append((number, case.index, case.seat, split, *end, *row))
+    return np.asarray(rows, dtype=np.float32).reshape(-1, len(METADATA) + len(FEATURES)), stats
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--start", type=int, default=81000)
-    parser.add_argument("--games", type=int, default=4000)
+    parser.add_argument("--parquet", type=Path)
+    parser.add_argument("--seed", type=int, default=181)
+    parser.add_argument("--train", type=int, default=12000)
+    parser.add_argument("--val", type=int, default=1200)
+    parser.add_argument("--test", type=int, default=1200)
+    parser.add_argument("--shards", type=int, default=24)
     parser.add_argument("--workers", type=int, default=8)
-    parser.add_argument("--sample", type=float, default=0.14)
     args = parser.parse_args()
-    if min(args.games, args.workers) <= 0 or not 0 < args.sample <= 1 or args.output.exists():
+    if min(args.train, args.val, args.test, args.workers) <= 0 or args.output.exists():
         parser.error("参数无效或输出已存在")
-    seeds = range(args.start, args.start + args.games)
+    groups = select_games(args.train, args.val, args.test, path=args.parquet, shards=args.shards,
+                          eligible=lambda g: not g.policy_validation)
+    games = [g for group in groups for g in group]
+    jobs = ((i, game, args.seed) for i, game in enumerate(games))
     batches = []
     totals = Counter()
 
     def consume(stream):
-        for i, rows in enumerate(stream, 1):
+        for i, (rows, stats) in enumerate(stream, 1):
+            totals.update(stats)
             if len(rows):
-                totals.update(rows=len(rows), scenarios=len(np.unique(rows[:, 1])), matches=1)
+                totals.update(rows=len(rows), matches=1)
                 batches.append(rows)
-            if i % 100 == 0 or i == args.games:
-                print(f"{i}/{args.games} 场 · {totals['scenarios']} 个局面 · {totals['rows']} 次分叉", flush=True)
+            if i % 100 == 0 or i == len(games):
+                print(f"{i}/{len(games)} 场 · {totals['scenarios']} 个局面 · {totals['rows']} 次分叉", flush=True)
 
     if args.workers == 1:
-        _initialize(args.model, args.sample)
-        consume(map(_one, seeds))
+        _initialize(args.model)
+        consume(map(_one, jobs))
     else:
         with ProcessPoolExecutor(max_workers=args.workers, initializer=_initialize,
-                                 initargs=(args.model, args.sample)) as pool:
-            consume(pool.map(_one, seeds, chunksize=4))
+                                 initargs=(args.model,)) as pool:
+            consume(pool.map(_one, jobs, chunksize=4))
     if not batches:
         raise RuntimeError("没有采集到立直后局面")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("xb") as stream:
         np.savez_compressed(stream, rows=np.concatenate(batches),
                             metadata=np.array(METADATA), features=np.array(FEATURES),
-                            config=json.dumps({"start": args.start, "games": args.games,
-                                               "sample": args.sample, **totals}))
+                            deals=np.array([g.deal for g in games]),
+                            config=json.dumps({"seed": args.seed, "splits": list(map(len, groups)),
+                                               "source": "houou", "continuation": "guarded", **totals}))
     print(args.output, flush=True)
 
 

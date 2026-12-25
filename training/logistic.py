@@ -10,27 +10,47 @@ from collections import deque
 
 import numpy as np
 
-from decision.probability import Logistic, softmax
+from decision.probability import Logistic
 
 
 def fit(x: np.ndarray, y: np.ndarray, classes: int, l2: float, *, steps: int = 90) -> Logistic:
     if len(x) == 0 or set(y) != set(range(classes)) or l2 <= 0:
         raise ValueError("拟合需要每个类别都有样本，且正则强度为正")
     center = x.mean(axis=0, dtype=np.float64)
-    scale = x.std(axis=0, dtype=np.float64).clip(0.03)
     n, d = x.shape
-    x = np.concatenate(((x - center) / scale, np.ones((n, 1))), axis=1)
+    # 大样本只保留一份标准化矩阵，避免多个完整的 float64 临时副本。
+    block = 65536
+    normalized = np.empty((n, d + 1), dtype=np.float32 if n > 1_000_000 else np.float64)
+    squares = np.zeros(d)
+    for i in range(0, n, block):
+        part = x[i:i + block] - center
+        squares += np.einsum("ij,ij->j", part, part)
+        normalized[i:i + block, :-1] = part
+    scale = np.sqrt(squares / n).clip(0.03)
+    normalized[:, :-1] /= scale
+    normalized[:, -1] = 1
+    x = normalized
     target = np.eye(classes)[y]
     w = np.zeros((d + 1, classes))
     # 频率初始化截距，可减少稀有事件模型的训练轮数。
     w[-1] = np.log(target.mean(axis=0))
 
     def loss_grad(w):
-        z = x @ w
-        m = z.max(axis=1)
-        lse = m + np.log(np.exp(z - m[:, None]).sum(axis=1))
-        loss = (lse - z[np.arange(n), y]).mean() + l2 * (w[:-1] ** 2).sum() / 2
-        grad = x.T @ (softmax(z) - target) / n
+        loss = 0.0
+        grad = np.zeros_like(w)
+        weights = w.astype(x.dtype, copy=False)
+        for i in range(0, n, block):
+            batch = x[i:i + block]
+            z = batch @ weights
+            z -= z.max(axis=1, keepdims=True)
+            exp = np.exp(z)
+            total = exp.sum(axis=1)
+            loss += (np.log(total) - z[np.arange(len(batch)), y[i:i + block]]).sum(dtype=np.float64)
+            exp /= total[:, None]
+            exp -= target[i:i + block]
+            grad += batch.T @ exp
+        loss = loss / n + l2 * (w[:-1] ** 2).sum() / 2
+        grad /= n
         grad[:-1] += l2 * w[:-1]
         return loss, grad
 

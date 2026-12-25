@@ -105,17 +105,18 @@ class EventTable:
         self.continues = Counter()
         self.payments = defaultdict(Counter)
 
-    def record(self, key: tuple, payment: Payment, soon: bool) -> None:
+    def record(self, key: tuple, payment: Payment, soon: bool, count: int = 1) -> None:
         for group in backoff(key):
-            self.tail[group][payment] += 1
+            self.tail[group][payment] += count
             if soon:
-                self.soon[group][payment] += 1
+                self.soon[group][payment] += count
             else:
-                self.continues[group] += 1
+                self.continues[group] += count
 
-    def record_ron(self, dealer: bool, riichi: bool, points: int) -> None:
+    def record_ron(self, dealer: bool, riichi: bool, points: int, indicators: int = 1) -> None:
         if points > 0:
             self.payments[int(dealer), int(riichi)][points] += 1
+            self.payments[int(dealer), int(riichi), min(3, indicators)][points] += 1
 
     def dump(self) -> dict:
         return {
@@ -141,6 +142,7 @@ class EventModel:
             raise ValueError("训练数据缺少一个相对庄位的安全弃牌样本")
         self.minimum = minimum
         self._safe_group = lru_cache(maxsize=1024)(self._estimate_group)
+        self.conditional = lru_cache(maxsize=4096)(self._conditional)
         self.ron_amounts = lru_cache(maxsize=8)(self._ron_amounts)
 
     def key(self, key: tuple) -> tuple:
@@ -158,8 +160,21 @@ class EventModel:
         mass = counts.total() / self.sizes[group]
         return 1 - mass, tuple((mass * weight, payment) for weight, payment in representative(counts, limit))
 
-    def _ron_amounts(self, dealer: bool, riichi: bool) -> tuple[tuple[float, int], ...]:
-        counts = self.payments.get((dealer, riichi))
+    def _conditional(self, key, event, limit):
+        """给定下次行动前的事件，在同庄位下逐级回退，保留四家点数的联合分布。"""
+        fallback = None
+        for group in backoff(key):
+            counts = Counter({p: n for p, n in self.soon.get(group, {}).items() if p.event == event})
+            if counts:
+                fallback = counts
+                if counts.total() >= self.minimum:
+                    break
+        return tuple(representative(fallback, limit)) if fallback else ()
+
+    def _ron_amounts(self, dealer: bool, riichi: bool, indicators: int = 1) -> tuple[tuple[float, int], ...]:
+        counts = self.payments.get((dealer, riichi, min(3, indicators)))
+        if not counts or counts.total() < self.minimum:
+            counts = self.payments.get((dealer, riichi))
         if counts:
             return tuple(representative(counts, 3))
         base = (3900, 7700) if dealer else (2600, 5200)
