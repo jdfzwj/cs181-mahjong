@@ -63,6 +63,9 @@ def _post_hand(position: Position, choice: Discard | Action) -> list[Tile]:
         tile = next((tile for tile in hand if tile.uid == uid), None)
         if tile is not None:
             hand.remove(tile)
+    if (choice.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
+            and position.pending_tile is not None):
+        hand.append(position.pending_tile)
     return hand
 
 
@@ -145,6 +148,9 @@ def native_action_score(position: Position, action: Action) -> float:
     if action.action_type in (ActionType.ANKAN, ActionType.KAKAN) and action.tile is not None:
         consumed.append(action.tile)
     after = [uid for uid in hand if uid not in consumed]
+    if (action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
+            and position.pending_tile is not None):
+        after.append(position.pending_tile.uid)
     distance = float(calculate_shanten(after)) if after else base
     action_type = action.action_type
     if action_type == ActionType.PASS:
