@@ -71,6 +71,8 @@ class Greedy(DiscardPolicy):
 
     def choose_all(self, game: Position, native: list[Action],
                    discards: list[Discard]) -> Choice | None:
+        if not native and discards:
+            return self.choose(TurnView.from_position(game))
         candidates = []
         if discards:
             view = TurnView.from_position(game)
