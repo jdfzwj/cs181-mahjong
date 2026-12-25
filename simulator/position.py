@@ -13,6 +13,8 @@ from riichienv import Action, ActionType, Meld, Observation, check_riichi_candid
 
 from riichi.tiles import Tile
 
+from .history import NO_HISTORY, PublicHistory
+
 
 @dataclass(frozen=True, slots=True)
 class Discard:
@@ -62,9 +64,11 @@ class Position:
     actions: list[Choice]
     draw: int | None = None
     pending_tile: Tile | None = None
+    history: PublicHistory = NO_HISTORY
 
     @classmethod
-    def from_observation(cls, obs: Observation, live_count: int, actions: list[Choice]) -> Position:
+    def from_observation(cls, obs: Observation, live_count: int, actions: list[Choice],
+                         history: PublicHistory = NO_HISTORY) -> Position:
         hands = [Player() for _ in range(4)]
         hands[obs.player_id].hand = [Tile(t) for t in obs.hand]
         called = {m.called_tile for groups in obs.melds for m in groups if m.opened}
@@ -86,6 +90,7 @@ class Position:
             obs.honba, obs.riichi_sticks, [Tile(t) for t in obs.dora_indicators],
             live_count, actions, obs.drawn_tile,
             Tile(obs.last_discard) if responding and obs.last_discard is not None else None,
+            history,
         )
 
     @property

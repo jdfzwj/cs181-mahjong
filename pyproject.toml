@@ -10,3 +10,6 @@ dependencies = [
 [project.optional-dependencies]
 replay = ["huggingface-hub>=2.7.0", "pyarrow>=26.0.1"]
 mortal = ["torch>=2.15.0,<3"]
+learn = [
+    "scikit-learn>=1.7,<2",
+]

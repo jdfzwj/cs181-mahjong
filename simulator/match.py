@@ -9,10 +9,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import json
 from typing import Protocol
 
 from riichienv import Action, ActionType, GameRule, RiichiEnv
 
+from .history import PublicHistory
 from .position import Choice, Discard, Position
 
 MODES = {"single": "default", "tonpuu": "4p-red-east", "hanchan": "4p-red-half"}
@@ -50,6 +52,7 @@ class Match:
             seed=seed, wall=wall, oya=kyoku % 4, round_wind=kyoku // 4, honba=honba, kyotaku=sticks, scores=scores,
         )
         self.hands: list[HandResult] = []
+        self._history = [PublicHistory() for _ in range(4)]
         self._prepare()
 
     @property
@@ -95,9 +98,25 @@ class Match:
                     calls.add(action.to_mjai())
                     options[action] = action
             self._native[seat] = options
-            self.positions[seat] = Position.from_observation(obs, self.live_count, list(options))
+            events = [json.loads(item) for item in obs.new_events()]
+            self._history[seat] = self._history[seat].advance(events)
+            self.positions[seat] = Position.from_observation(
+                obs, self.live_count, list(options), self._history[seat],
+            )
         if not self.positions:
             raise RuntimeError("RiichiEnv 未返回行动者")
+
+    def fork_for_training(self) -> Match:
+        """复制完整引擎状态供离线反事实标签使用。策略接口从不接收该对象。"""
+        branch = object.__new__(Match)
+        branch.mode = self.mode
+        branch.env = self.env.clone()
+        branch.observations = self.observations
+        branch.positions = self.positions
+        branch._native = self._native
+        branch._history = self._history.copy()
+        branch.hands = []
+        return branch
 
     def step(self, choices: dict[int, Choice]) -> HandResult | None:
         """同一次响应窗口的所有选择一并提交，优先级和多家荣和交给引擎。"""
@@ -111,6 +130,8 @@ class Match:
         self.observations = self.env.step(actions)
         for seat, choice in choices.items():
             if isinstance(choice, Discard) and choice.riichi:
+                events = [json.loads(item) for item in self.observations[seat].new_events()]
+                self._history[seat] = self._history[seat].advance(events)
                 discard = next(a for a in self.observations[seat].legal_actions()
                                if a.action_type == ActionType.DISCARD and a.tile == choice.uid)
                 self.observations = self.env.step({seat: discard})

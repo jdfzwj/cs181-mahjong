@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from riichienv import GameRule, RiichiEnv
 from riichienv.convert import tid_to_mjai
 
+from simulator.history import PublicHistory
 from simulator.position import Discard, Position, replay_discards
 
 from .labels import EMPTY_TARGET, threat_target
@@ -83,6 +84,7 @@ def replay_discards_before_events[T](
     out = []
     pending = None
     double = set()
+    history = PublicHistory()
     for index, event in enumerate(events):
         kind = event["type"]
         if kind in ("hora", "ryukyoku"):
@@ -97,7 +99,7 @@ def replay_discards_before_events[T](
                 raise ParseError("立直和宣言牌座位不符")
             obs = env.get_observation(actor)
             actions = replay_discards(obs)
-            game = Position.from_observation(obs, len(env.wall) - 14, actions)
+            game = Position.from_observation(obs, len(env.wall) - 14, actions, history)
             shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
                           and a.riichi == (pending is not None)), None)
             if shown is None:
@@ -111,6 +113,7 @@ def replay_discards_before_events[T](
                 env.apply_event(pending)
                 pending = None
         env.apply_event(event)
+        history = history.advance((event,))
     if pending:
         raise ParseError("缺少立直宣言牌")
     return out
