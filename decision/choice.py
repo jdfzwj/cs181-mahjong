@@ -98,7 +98,7 @@ class HybridPostRiichi(DiscardPolicy):
     标准化两个分数，再用 alpha 控制学习先验的强度，便于做消融和稳定性检查。
     """
 
-    def __init__(self, planner, choice: ChoiceModel, alpha: float = 0.25, margin: float = 0.02):
+    def __init__(self, planner, choice: ChoiceModel, alpha: float = 0.25, margin: float = 1e-4):
         if not 0 <= alpha <= 1:
             raise ValueError("alpha 必须在 0 到 1 之间")
         if margin < 0:
@@ -118,8 +118,9 @@ class HybridPostRiichi(DiscardPolicy):
             else lookup[(action.uid, action.riichi)][0]
             for action in view.actions
         ], dtype=float)
-        combined = (1 - self.alpha) * _standardize(plan_values) + self.alpha * _standardize(direct)
-        # 训练标签来自固定后续策略，存在分布外误差。学习器只在搜索认为相近的
-        # 候选中排序，不能用一个异常预测把明显较差的搜索动作替换掉。
-        combined[plan_values < plan_values.max() - self.margin] = -np.inf
+        # 训练标签来自固定后续策略，存在分布外误差。学习器只打破搜索认为
+        # 几乎并列的候选，不能用一个异常预测把搜索动作替换掉。
+        near = plan_values >= plan_values.max() - self.margin
+        combined = np.full(len(view.actions), -np.inf)
+        combined[near] = (1 - self.alpha) * _standardize(plan_values[near]) + self.alpha * _standardize(direct[near])
         return view.actions[int(np.argmax(combined))]
