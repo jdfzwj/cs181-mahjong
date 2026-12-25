@@ -41,7 +41,7 @@ def action_name(choice: Discard | Action) -> str:
 
 
 def _tile_kind(uid: int | None) -> int:
-    return Tile(uid).kind if uid is not None else -1
+    return Tile(uid).kind if uid is not None and uid >= 0 else -1
 
 
 def _action_tiles(choice: Discard | Action) -> tuple[int, list[int], bool]:
