@@ -30,9 +30,14 @@ class PaymentModel:
     def distribution(self, position: Position, seat: int) -> tuple[tuple[float, int], ...]:
         x = np.asarray([payment_features(position, seat)], dtype=np.float32)
         probabilities = self.predictor.predict(x)[0]
-        return tuple((float(probability), value)
-                     for probability, value in zip(probabilities, self.values, strict=True)
-                     if probability > 1e-6)
+        pairs = [(float(probability), value)
+                 for probability, value in zip(probabilities, self.values, strict=True)
+                 if probability > 1e-6]
+        if not pairs:
+            index = int(np.argmax(probabilities))
+            return ((1.0, self.values[index]),)
+        total = sum(probability for probability, _ in pairs)
+        return tuple((probability / total, value) for probability, value in pairs)
 
 
 def payment_features(position: Position, seat: int) -> tuple[float, ...]:

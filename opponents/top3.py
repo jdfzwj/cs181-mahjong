@@ -128,16 +128,16 @@ class Top3(DiscardPolicy):
         return view.actions[int(self.scores(features(view)).argmax())]
 
     def choose_all(self, game, native, discards):
+        if self.action_model is not None and (native or discards):
+            choices = [*native, *discards]
+            rows = top3_action_features(game, choices)
+            scores = np.log(np.clip(self.action_model.predict(rows)[:, 1], 1e-5, 1.0))
+            return max(zip(scores, choices, strict=True), key=lambda item: (item[0], repr(item[1])))[1]
         candidates = []
         if discards:
             view = TurnView.from_position(game)
             scores = self.scores(features(view))
             candidates.extend((float(score), 1, action) for score, action in zip(scores, view.actions, strict=True))
         if native:
-            if self.action_model is not None:
-                rows = top3_action_features(game, native)
-                scores = np.log(np.clip(self.action_model.predict(rows)[:, 1], 1e-5, 1.0))
-                candidates.extend((float(score), 0, action) for score, action in zip(scores, native, strict=True))
-            else:
-                candidates.extend((native_action_score(game, action), 0, action) for action in native)
+            candidates.extend((native_action_score(game, action), 0, action) for action in native)
         return max(candidates, key=lambda item: (item[0], item[1], repr(item[2])))[2] if candidates else None

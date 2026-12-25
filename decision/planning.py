@@ -134,7 +134,7 @@ class _Search:
         self.iterating = False
         self._event_scores = {}
         self._predictions = {}
-        self._ron_scores: dict[tuple[Table, int], list] = {}
+        self._ron_scores: dict[tuple[Table, int, bool], list] = {}
         self._safe_scores: dict[tuple, tuple[float, float, dict[str, float]]] = {}
 
     def run(self, view: TurnView) -> Plan:
@@ -168,7 +168,6 @@ class _Search:
                     events = leaf.event.predict(x)
             self._predictions[view] = ready, dict(zip(view.actions, zip(risk, values, events, strict=True), strict=True))
         ready, data = self._predictions[view]
-        immediate = self._ron_matrix(pos, table, accepted)
         estimates = []
         best = float("-inf")
         for action in ordered:
@@ -177,6 +176,7 @@ class _Search:
             if self.iterating and (self.nodes > self.config.max_nodes or
                                    self.deadline is not None and perf_counter_ns() > self.deadline):
                 raise BudgetExpired
+            immediate = self._ron_matrix(pos, table, accepted, action.riichi)
             node = self.assess(view, table, accepted, action, tuple(probs), immediate, depth, best,
                                leaf_value, events)
             if abs(sum(node.branches.values()) - 1) > 1e-7 or min(node.branches.values()) < -1e-8:
@@ -193,8 +193,8 @@ class _Search:
 
         return sorted(estimates, key=sort_key), tuple(map(float, ready))
 
-    def _ron_matrix(self, pos: Position, table: Table, accepted: int) -> list:
-        key = table, accepted
+    def _ron_matrix(self, pos: Position, table: Table, accepted: int, declare: bool) -> list:
+        key = table, accepted, declare
         if key in self._ron_scores:
             return self._ron_scores[key]
         seats = [(self.player + offset) % 4 for offset in range(1, 4)]
@@ -219,7 +219,7 @@ class _Search:
                     weight *= prob
                 receiver = (winners[0] - self.player) % 4
                 payment = Payment("win", receiver, pos.dealer in winners, tuple(base), tuple(bonus))
-                settlements.append(payment.apply(table, self.player, accepted, False))
+                settlements.append(payment.apply(table, self.player, accepted, declare))
                 weights.append(weight)
             value = sum(prob * v for prob, v in zip(weights, self.evaluate.many(table, settlements), strict=True))
             matrix.append((tuple(winners), value))
