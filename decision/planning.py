@@ -352,6 +352,7 @@ class PlanningDiscard(DiscardPolicy):
 
     def choose_all(self, game: Position, native: list[Action],
                    discards: list[Discard]) -> Discard | Action | None:
+        self.last_plan = None
         estimates: list[tuple[float, int, Discard | Action]] = []
         if discards:
             view = TurnView.from_position(game)
