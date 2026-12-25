@@ -60,8 +60,6 @@ class HandFeatures:
                 if any(tp):
                     tsumo_copies += available
                     t_total += (3 * tp[0] if pos.player == pos.dealer else 2 * tp[0] + tp[1]) * available
-                if rp or any(tp):
-                    winning.append((kind, available, rp, tp))
             result = HandValue(ron_copies, tsumo_copies, r_total / max(1, ron_copies),
                                t_total / max(1, tsumo_copies), furiten)
         self.hand_values[action] = result
