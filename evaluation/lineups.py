@@ -1,6 +1,7 @@
 """固定 Mortal、Top3、Greedy 混合桌，配对比较四种本家接管策略。"""
 
 import argparse
+from collections import Counter
 from itertools import permutations
 import json
 import os
@@ -112,6 +113,9 @@ def policy_stats(rows, ranks, seeds):
     rank = interval(ranks, np.ones(n), seeds)
     hands = sum(row["hands"] for row in rows)
     switch_hands = sum(row["switch_hands"] for row in rows)
+    action_types = Counter()
+    for row in rows:
+        action_types.update(row.get("action_types", {}))
     return dict(
         mean_rank=rank["delta"], rank_ci95=rank["ci95"],
         fourth_rate=float(np.mean(ranks == 4)),
@@ -119,6 +123,7 @@ def policy_stats(rows, ranks, seeds):
         win_rate=sum(row["wins"] for row in rows) / hands,
         deal_in_rate=sum(row["deal_ins"] for row in rows) / hands,
         hands=hands, switch_hands=switch_hands, switch_rate=switch_hands / hands,
+        action_types=dict(action_types),
         timing=timing([ms for row in rows for ms in row["switch_ms"]], {}),
     )
 
