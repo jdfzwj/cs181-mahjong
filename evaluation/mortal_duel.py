@@ -38,9 +38,9 @@ class MortalSeat:
 
 
 class TakeoverSeat(MortalSeat):
-    """仅替换本家主动弃牌。Mortal 继续处理鸣牌、和牌和下一局的开局。"""
+    """记录每局的接管点。若指定实验策略，仅替换本家的主动弃牌。"""
 
-    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy):
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None):
         super().__init__(match, teacher)
         self.agent = agent
         self.active = False
@@ -57,6 +57,7 @@ class TakeoverSeat(MortalSeat):
         view = TurnView.from_position(position)
         if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
             return super().react(position)
+        chosen = None
         if any(isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
                for a in position.actions):
             chosen = super().react(position)
@@ -65,13 +66,15 @@ class TakeoverSeat(MortalSeat):
             if chosen.riichi:
                 # 宣言已送入会话，不能再用实验策略撤回。
                 return chosen
-        else:
+        elif self.agent is not None:
             self.teacher.observe(self.match.observations[seat], act=False)
         if not self.active:
             self.triggered += 1
             self.active = True
             if self.first_prefix is None:
                 self.first_prefix = prefix_digest(self.match.env.mjai_log)
+        if self.agent is None:
+            return chosen if chosen is not None else super().react(position)
         begin = perf_counter_ns()
         action = self.agent.choose(view) if hasattr(self.agent, "choose") else self.agent.react(position)
         self.times.append((perf_counter_ns() - begin) / 1e6)
