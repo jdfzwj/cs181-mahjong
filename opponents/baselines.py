@@ -105,3 +105,13 @@ class PostRiichi(DiscardPolicy):
         if not view.post_riichi_choice:
             return self.baseline.choose(view)
         return self.strategy.choose(view)
+
+    def choose_all(self, game: Position, native: list[Action],
+                   discards: list[Discard]) -> Choice | None:
+        post = (bool(game.history.accepted)
+                and not game.players[game.player].riichi
+                and any(who.riichi for seat, who in enumerate(game.players) if seat != game.player))
+        delegate = getattr(self.strategy, "choose_all", None)
+        if post and delegate is not None:
+            return delegate(game, native, discards)
+        return None
