@@ -11,9 +11,9 @@ from simulator import Choice, Discard, Match, Policy, Position
 
 
 class TakeoverSeat(MortalSeat):
-    """在目标小局替换本家的主动弃牌，并记录接管点。"""
+    """记录本家接管点。Mortal 对照同样触发对手切换。"""
 
-    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy):
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None):
         super().__init__(match, teacher)
         self.agent = agent
         self.active = False
@@ -30,13 +30,16 @@ class TakeoverSeat(MortalSeat):
         view = TurnView.from_position(position)
         if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
             return super().react(position)
-        if any(isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
-               for a in position.actions):
+        special = any(
+            isinstance(a, Action) and a.action_type in (ActionType.TSUMO, ActionType.ANKAN, ActionType.KAKAN)
+            for a in position.actions
+        )
+        if special or self.agent is None:
+            begin = perf_counter_ns()
             chosen = super().react(position)
-            if not isinstance(chosen, Discard):
-                return chosen
-            if chosen.riichi:
-                # 宣言已送入会话，不能再用实验策略撤回。
+            mortal_ms = (perf_counter_ns() - begin) / 1e6
+            if special and (not isinstance(chosen, Discard) or chosen.riichi):
+                # 特殊动作或已发送给 Mortal 会话的立直宣言直接提交。
                 return chosen
         else:
             self.teacher.observe(self.match.observations[seat], act=False)
@@ -45,6 +48,9 @@ class TakeoverSeat(MortalSeat):
             self.active = True
             if self.first_prefix is None:
                 self.first_prefix = list(self.match.env.mjai_log)
+        if self.agent is None:
+            self.times.append(mortal_ms)
+            return chosen
         begin = perf_counter_ns()
         action = self.agent.react(replace(position, actions=discards.copy()))
         self.times.append((perf_counter_ns() - begin) / 1e6)

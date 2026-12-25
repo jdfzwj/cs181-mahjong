@@ -1,4 +1,4 @@
-"""策略验证。由指定模型接管本家弃牌，在相同 Mortal 开局下打四种对手阵容。"""
+"""固定 Mortal、Top3、Greedy 混合桌，配对比较四种本家接管策略。"""
 
 import argparse
 from itertools import permutations
@@ -21,13 +21,9 @@ from .metrics import interval, timing
 from .policies import policy_options, resolve_factory
 from .takeover import SwitchingOpponent, TakeoverSeat
 
-LINEUPS = {
-    "mortal": ("Mortal",) * 3,
-    "top3": ("Top3",) * 3,
-    "greedy": ("Greedy",) * 3,
-    "mixed": ("Mortal", "Top3", "Greedy"),
-}
-MIXED_ORDERS = tuple(permutations(LINEUPS["mixed"]))
+OPPONENTS = ("Mortal", "Top3", "Greedy")
+HEROES = ("ECHO", *OPPONENTS)
+MIXED_ORDERS = tuple(permutations(OPPONENTS))
 
 
 def save(path: Path, data: dict) -> None:
@@ -49,11 +45,9 @@ def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
     TOP3, DIRECTORY = top3, directory
 
 
-def opponent_order(lineup, index, seat):
+def opponent_order(index, seat):
     # 每六个种子，受测席的每个相对位置各遇到两次同一混合桌对手。
-    if lineup == "mixed":
-        return MIXED_ORDERS[(index + seat) % len(MIXED_ORDERS)]
-    return LINEUPS[lineup]
+    return MIXED_ORDERS[(index + seat) % len(MIXED_ORDERS)]
 
 
 def opponent(match, teacher, hero, name, top3):
@@ -72,9 +66,10 @@ def record(stats, hero, order):
             "switch_hands": hero.triggered, "switch_ms": hero.times}
 
 
-def play(seed: int, seat: int, order: tuple[str, ...], agent: Policy, *, teacher: MortalTeacher, top3: Top3):
-    """以指定策略作为本家的接管模型，完成一个座次和阵容的半庄。"""
-    if not callable(getattr(agent, "react", None)):
+def play(seed: int, seat: int, order: tuple[str, ...], agent: Policy | None, *,
+         teacher: MortalTeacher, top3: Top3):
+    """打一个受测座次的完整半庄。agent 为空时本家由 Mortal 决策。"""
+    if agent is not None and not callable(getattr(agent, "react", None)):
         raise TypeError("本家策略必须实现 react(position)")
     teacher.open()
     match = Match(seed=seed, rule=GameRule.default_tenhou())
@@ -89,27 +84,30 @@ def play(seed: int, seat: int, order: tuple[str, ...], agent: Policy, *, teacher
 
 def run_seed(job):
     index, seed = job
-    rows = {lineup: [] for lineup in LINEUPS}
+    rows = {name: [] for name in HEROES}
     for seat in range(4):
+        order = opponent_order(index, seat)
         reference = None
-        for lineup in LINEUPS:
-            order = opponent_order(lineup, index, seat)
+        echo = MAKE_HERO()
+        if echo is None:
+            raise TypeError("本家模型工厂须返回策略实例")
+        agents = (echo, None, TOP3, Greedy())
+        for name, agent in zip(HEROES, agents, strict=True):
             try:
-                row, opening = play(seed, seat, order, MAKE_HERO(), teacher=TEACHER, top3=TOP3)
+                row, opening = play(seed, seat, order, agent, teacher=TEACHER, top3=TOP3)
             except Exception as exc:
-                raise RuntimeError(f"对局失败 {seed=} {seat=} {lineup=}") from exc
+                raise RuntimeError(f"对局失败 {seed=} {seat=} {name=}") from exc
             if reference is None:
                 reference = opening
             elif opening != reference:
-                raise RuntimeError(f"接管前记录不一致 {seed=} {seat=} {lineup=}")
-            rows[lineup].append(row)
+                raise RuntimeError(f"接管前记录不一致 {seed=} {seat=} {name=}")
+            rows[name].append(row)
     save(DIRECTORY / f"{seed}.json", rows)
     return seed
 
 
-def lineup_stats(rows, seeds):
+def policy_stats(rows, ranks, seeds):
     n = len(rows)
-    ranks = np.array([row["hero_rank"] for row in rows])
     rank = interval(ranks, np.ones(n), seeds)
     hands = sum(row["hands"] for row in rows)
     switch_hands = sum(row["switch_hands"] for row in rows)
@@ -125,19 +123,25 @@ def lineup_stats(rows, seeds):
 
 
 def aggregate(directory, jobs):
-    groups = {lineup: [] for lineup in LINEUPS}
+    groups = {name: [] for name in HEROES}
     for index, seed in jobs:
         block = json.loads((directory / f"{seed}.json").read_text())
-        if block.keys() != LINEUPS.keys():
-            raise RuntimeError(f"对手阵容不完整 {seed=}")
-        for lineup, rows in block.items():
+        if block.keys() != groups.keys():
+            raise RuntimeError(f"本家策略结果不完整 {seed=}")
+        for name, rows in block.items():
             if ([row["hero_seat"] for row in rows] != list(range(4))
-                    or any(tuple(row["opponents"]) != opponent_order(lineup, index, seat)
+                    or any(tuple(row["opponents"]) != opponent_order(index, seat)
                            for seat, row in enumerate(rows))):
-                raise RuntimeError(f"本家座位或对手次序不一致 {seed=} {lineup=}")
-            groups[lineup].extend(rows)
+                raise RuntimeError(f"本家座位或对手次序不一致 {seed=} {name=}")
+            groups[name].extend(rows)
     seeds = np.repeat([seed for _, seed in jobs], 4)
-    return {lineup: lineup_stats(rows, seeds) for lineup, rows in groups.items()}
+    ranks = {name: np.array([row["hero_rank"] for row in rows]) for name, rows in groups.items()}
+    weights = np.ones(len(seeds))
+    return dict(
+        policies={name: policy_stats(rows, ranks[name], seeds) for name, rows in groups.items()},
+        rank_differences={f"ECHO - {name}": interval(ranks["ECHO"] - ranks[name], weights, seeds)
+                          for name in OPPONENTS},
+    )
 
 
 def main():
@@ -146,7 +150,7 @@ def main():
     parser.add_argument("--checkpoint", "--model", type=Path, help="交给本家策略加载器的权重路径")
     parser.add_argument("--policy-options", default="{}", help="本家策略加载器的 JSON 关键字参数")
     parser.add_argument("--top3", type=Path, default=Path("data/models/top3-70e11de.pt"))
-    parser.add_argument("--root", type=Path, default=Path("data/lineups"))
+    parser.add_argument("--root", type=Path, default=Path("data/validation-mixed"))
     parser.add_argument("--start", type=int, default=181908001)
     parser.add_argument("--seeds", type=int, default=24, help="正式比较用 6 的倍数，默认 24")
     parser.add_argument("--workers", type=int, default=20)
@@ -165,8 +169,7 @@ def main():
                 options=options)
     setup = dict(
         seeds=[seed for _, seed in jobs], workers=args.workers, device=args.device, rules="tenhou",
-        hero=hero, top3=str(args.top3),
-        lineups={name: list(order) for name, order in LINEUPS.items()},
+        echo=hero, top3=str(args.top3), opponents=list(OPPONENTS), hero_policies=list(HEROES),
         forest=os.environ.get("CS181_FOREST"),
     )
     directory = args.root / "rows"
@@ -184,7 +187,7 @@ def main():
                         worker_args, args.workers, args.device)
         for i, seed in enumerate(work, 1):
             print(f"{i}/{len(todo)} 种子完成，{seed}，{monotonic() - started:.1f} 秒", flush=True)
-    result = dict(games_per_lineup=4 * len(jobs), lineups=aggregate(directory, jobs), manifest=setup)
+    result = dict(games_per_policy=4 * len(jobs), **aggregate(directory, jobs), manifest=setup)
     save(args.root / "report.json", result)
 
 
