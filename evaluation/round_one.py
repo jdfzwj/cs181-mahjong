@@ -16,12 +16,7 @@ from replay.validation import load_validation
 from .batched import Client, parallel
 from .continuation import compare, POLICIES, strategy
 from .mortal_duel import paired_game
-
-
-def save(path, data):
-    tmp = path.with_suffix(".partial")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False))
-    tmp.replace(path)
+from .reports import report, save
 
 
 def strata(games, size):
@@ -150,7 +145,6 @@ def main():
             if i <= 3 or i % 20 == 0 or i == len(todo):
                 print(phase, i, "/", len(todo), counts, "pairs", round(monotonic() - start, 2), "s", flush=True)
     if not args.limit:
-        from .reports import report
         report(directory)
 
 

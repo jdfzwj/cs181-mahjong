@@ -8,8 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
-from collections.abc import Callable
-from importlib import import_module
+from dataclasses import replace
 from pathlib import Path
 from time import perf_counter_ns
 
@@ -22,6 +21,7 @@ from simulator import Choice, Discard, Match, Policy, Position
 
 from .benchmark import play_match
 from .metrics import summarize
+from .policies import build_policy, policy_options, resolve_factory
 
 
 class MortalSeat:
@@ -51,7 +51,8 @@ class TakeoverSeat(MortalSeat):
 
     def react(self, position: Position) -> Choice:
         seat = position.player
-        if not position.discards or not position.history.accepted:
+        discards = position.discards
+        if not discards or not position.history.accepted:
             return super().react(position)
         view = TurnView.from_position(position)
         if not view.post_riichi_choice or (not self.active and position.history.accepted.bit_count() != 1):
@@ -75,13 +76,15 @@ class TakeoverSeat(MortalSeat):
         if self.agent is None:
             return chosen if chosen is not None else super().react(position)
         begin = perf_counter_ns()
-        action = self.agent.choose(view) if hasattr(self.agent, "choose") else self.agent.react(position)
+        action = self.agent.react(replace(position, actions=discards.copy()))
         self.times.append((perf_counter_ns() - begin) / 1e6)
+        if not isinstance(action, Discard) or action not in discards:
+            raise ValueError("接管策略必须返回本家的合法弃牌或追立动作")
         plan = getattr(self.agent, "last_plan", None)
         if plan:
             self.depths.append(plan.depth)
         self.threats.append(position.history.accepted.bit_count())
-        if isinstance(action, Discard) and action.riichi:
+        if action.riichi:
             self.teacher.declare(seat, act=False)
         return action
 
@@ -139,20 +142,6 @@ def play(
     }
 
 
-def build_policy(factory: Callable[..., Policy], checkpoint: Path | None, **options) -> Policy:
-    """无参 Torch 策略类直接读取 state_dict，其他权重格式交由自定义工厂处理。"""
-    import torch
-
-    if isinstance(factory, type) and issubclass(factory, torch.nn.Module):
-        model = factory(**options)
-        if checkpoint is not None:
-            model.load_state_dict(
-                torch.load(checkpoint, map_location="cpu", weights_only=True)
-            )
-        return model.eval()
-    return factory(**options) if checkpoint is None else factory(checkpoint=checkpoint, **options)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -172,20 +161,10 @@ def main() -> None:
     if args.games < 1 or args.games % 4 or args.start < 0:
         parser.error("半庄数需为 4 的正整数倍，起始种子需非负")
     try:
-        options = json.loads(args.policy_options)
-    except json.JSONDecodeError as exc:
-        parser.error(f"无法解析 --policy-options，{exc}")
-    if not isinstance(options, dict) or "checkpoint" in options:
-        parser.error("--policy-options 必须为 JSON 对象。权重路径使用 --checkpoint")
-    module, _, name = args.policy.partition(":")
-    if not module or not name.isidentifier():
-        parser.error("--policy 需为 模块:名称，例如 decision:Greedy")
-    try:
-        factory = getattr(import_module(module), name)
-    except (ImportError, AttributeError) as exc:
-        parser.error(f"无法导入 {args.policy}，{exc}")
-    if not callable(factory):
-        parser.error("--policy 必须指向策略类或工厂函数")
+        options = policy_options(args.policy_options)
+        factory = resolve_factory(args.policy)
+    except (ValueError, ImportError, AttributeError, TypeError) as exc:
+        parser.error(str(exc))
     if args.output is not None and args.output.exists():
         parser.error(f"报告路径已存在 {args.output}")
     if args.checkpoint is not None and not args.checkpoint.is_file():

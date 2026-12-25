@@ -8,8 +8,11 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import product
+from pathlib import Path
 from time import perf_counter_ns
 
 from riichienv import check_riichi_candidates
@@ -319,8 +322,15 @@ class PlanningDiscard(DiscardPolicy):
         return self.last_plan.actions[0].action
 
 
+def load_planning_factory(checkpoint: str | Path, *, objective: str = "rank",
+                          **search_options) -> Callable[[], PlanningDiscard]:
+    """加载一次权重，返回为每场对局创建独立策略的工厂。"""
+    config = SearchConfig(**search_options)
+    return partial(PlanningDiscard, PlanningModel.load(checkpoint), config, objective)
+
+
 def learned_post_riichi(checkpoint, *, depth: int = 1, budget_ms: float | None = 100.,
                         objective: str = "rank") -> PostRiichi:
     """用于 evaluation.mortal_duel 的策略工厂。"""
-    return PostRiichi(PlanningDiscard(PlanningModel.load(checkpoint),
-                                     SearchConfig(depth=depth, budget_ms=budget_ms), objective))
+    make = load_planning_factory(checkpoint, depth=depth, budget_ms=budget_ms, objective=objective)
+    return PostRiichi(make())

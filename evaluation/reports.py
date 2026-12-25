@@ -6,13 +6,17 @@ from pathlib import Path
 
 import numpy as np
 
-from .continuation import config
 from .metrics import summarize
-from .round_one import save
+
+
+def save(path, data):
+    tmp = path.with_suffix(".partial")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, allow_nan=False))
+    tmp.replace(path)
 
 
 def interval(values, weights, clusters):
-    """对配对差的加权和与权重和一起做整簇自助抽样。"""
+    """对加权和与权重和一起做整簇自助抽样，得到均值的区间。"""
     _, ids = np.unique(clusters, return_inverse=True)
     mass = np.bincount(ids, weights)
     sums = np.bincount(ids, weights * values)
@@ -144,6 +148,8 @@ def report(directory: Path):
     save(directory / "report.json", result)
     print(phase, "report", directory / "report.json", flush=True)
     if phase == "b":
+        from .continuation import config
+
         root = directory.parent
         a = json.loads((root / "a/report.json").read_text())
         if a["model"] != setup["model"] or a["validation"] != setup["validation"]:
