@@ -10,7 +10,7 @@ from pathlib import Path
 from .events import EventModel
 from .actions import ACTION_COLUMNS
 from .leaf import LeafModel, FEATURES, EVENTS
-from .payment import PaymentModel
+from .payment import PAYMENT_COLUMNS, PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
 from .value import RANK_FEATURES
@@ -39,8 +39,9 @@ class PlanningModel:
     def load(cls, path: str | Path) -> PlanningModel:
         with open_model(Path(path), "rt") as stream:
             data = json.load(stream)
-        if data["version"] == 2:
-            if data["features"] != schema_v2():
+        if data["version"] in (2, 3):
+            expected = schema_v2() if data["version"] == 2 else schema_v3()
+            if data["features"] != expected:
                 raise ValueError("训练特征定义不一致")
             models = data["models"]
             return cls(
@@ -70,3 +71,7 @@ class PlanningModel:
 
 def schema_v2():
     return {**feature_schema(), "leaf": list(FEATURES), "outcomes": list(EVENTS)}
+
+
+def schema_v3():
+    return {**schema_v2(), "action": list(ACTION_COLUMNS), "payment": list(PAYMENT_COLUMNS)}

@@ -10,9 +10,9 @@ import numpy as np
 
 from decision.events import EventTable
 from decision.actions import TOP3_ACTION_COLUMNS
-from decision.payment import PAYMENT_VALUES
+from decision.payment import PAYMENT_COLUMNS, PAYMENT_VALUES
 from decision.leaf import EVENTS
-from decision.model import PlanningModel, schema_v2
+from decision.model import PlanningModel, schema_v3
 from decision.predictors import load_predictor
 from replay.houou import ml_split
 from simulator.settlement import Payment
@@ -60,7 +60,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((root / "manifest.json").read_text())
     setup = dict(manifest=digest(root / "manifest.json"), source=json.loads((root / "config.json").read_text()),
-                 rounds=args.rounds, block_size=args.block_size, features=schema_v2())
+                 rounds=args.rounds, block_size=args.block_size, features=schema_v3())
     if (out / "setup.json").exists() and json.loads((out / "setup.json").read_text()) != setup:
         parser.error("本次训练与已有缓存不同")
     save(out / "setup.json", setup)
@@ -127,7 +127,7 @@ def main():
     models["events"] = distributions(fit)
     models["payment"] = dict(model=models["pay"], values=PAYMENT_VALUES,
                               columns=report["models"]["pay"]["columns"])
-    save(out / "planning.json.gz", dict(version=2, training=setup, features=schema_v2(), models=models))
+    save(out / "planning.json.gz", dict(version=3, training=setup, features=schema_v3(), models=models))
     save(out / "top3-action.json.gz", dict(version=1, features=TOP3_ACTION_COLUMNS,
                                             columns=report["models"]["top3_action"]["columns"],
                                             model=models["top3_action"]))

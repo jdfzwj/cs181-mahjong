@@ -4,10 +4,11 @@ from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
+from riichienv import Action, ActionType, calculate_shanten
 
-from simulator import Discard
+from simulator import Choice, Discard
 from simulator.rules.scoring import score_win, waits
-from simulator.rules.tiles import next_dora
+from simulator.rules.tiles import Tile, next_dora
 from simulator.settlement import Table
 
 from .predictors import Predictor
@@ -57,7 +58,28 @@ class LeafFeatures:
                 for off in (-3, 3)) for j in self.riichis)
             self.stock[k] = (safe, not safe and not suji and self.visible[k] <= 2, suji)
 
-    def hand_value(self, action: Discard) -> HandValue:
+    def _native_candidate(self, action: Action):
+        hand = list(self.hero.hand)
+        removed = list(action.consume_tiles)
+        if action.action_type in (ActionType.ANKAN, ActionType.KAKAN) and action.tile is not None:
+            removed.append(action.tile)
+        for uid in removed:
+            tile = next((tile for tile in hand if tile.uid == uid), None)
+            if tile is not None:
+                hand.remove(tile)
+        if action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
+            if self.pos.pending_tile is not None:
+                hand.append(self.pos.pending_tile)
+        proxy = (self.pos.pending_tile or (Tile(hand[0].uid) if hand else Tile(0)))
+        distance = calculate_shanten([tile.uid for tile in hand])
+        return type("ActionCandidate", (), {
+            "tile": proxy, "hand": hand, "distance": distance,
+            "ukeire": 0, "accept": [],
+        })()
+
+    def hand_value(self, action: Choice) -> HandValue:
+        if not isinstance(action, Discard):
+            return HandValue()
         if action in self.hand_values:
             return self.hand_values[action]
         pos, candidate = self.pos, self.view.describe(action)
@@ -89,24 +111,31 @@ class LeafFeatures:
         self.hand_values[action] = result
         return result
 
-    def row(self, action):
-        c = self.view.describe(action)
+    def row(self, action: Choice):
+        c = self.view.describe(action) if isinstance(action, Discard) else self._native_candidate(action)
         hand = self.hand_value(action)
         pos, hero = self.pos, self.hero
         kinds = [t.kind for t in c.hand]
-        safe = [k for k in kinds if self.stock[k][0]]
+        safe = [k for k in kinds if self.stock.get(k, (
+            all(self.threat.guaranteed_safe(j, c.tile) for j in self.riichis),
+            False, False))[0]]
         dora = sum(self.doras[t.kind] + t.aka for t in c.hand)
         dora += sum(self.doras[t.kind] + t.aka for m in hero.melds for t in m.tiles)
         yakuhai = sum(kinds.count(k) >= 2 for k in self.yakuhai)
         yakuhai += sum(all(t.kind in self.yakuhai for t in m.tiles) for m in hero.melds)
+        declare = isinstance(action, Discard) and action.riichi
+        opened = (not isinstance(action, Discard)
+                  and action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN,
+                                             ActionType.ANKAN, ActionType.KAKAN, ActionType.KITA))
         return (
-            self.live, len(hero.river), action.riichi, sum(m.native.opened for m in hero.melds),
+            self.live, len(hero.river), declare, sum(m.native.opened for m in hero.melds) + opened,
             len(self.riichis), pos.dealer in self.riichis,
             sum(len(p.melds) for p in pos.players) - len(hero.melds),
             c.distance, c.distance == 0, c.distance == 1, c.ukeire, sum(n > 0 for n in c.accept),
             (1 - self.live) * c.distance, hand.furiten, hand.ron_copies, hand.tsumo_copies,
             hand.ron_value / 1000, hand.tsumo_value / 1000, dora, yakuhai, len(safe), len(set(safe)),
-            sum(self.stock[k][1] for k in kinds), sum(self.stock[k][2] for k in kinds),
+            sum(self.stock.get(k, (False, False, False))[1] for k in kinds),
+            sum(self.stock.get(k, (False, False, False))[2] for k in kinds),
             (1 - self.live) * len(safe), *self.rank,
         )
 

@@ -330,9 +330,22 @@ class PlanningDiscard(DiscardPolicy):
 
     def _native_value(self, game: Position, action: Action) -> float:
         score = native_action_score(game, action)
+        if self.model.leaf is not None:
+            view = TurnView.from_position(game)
+            leaf = LeafFeatures(view)
+            proxy = action.tile
+            if proxy is None and game.pending_tile is not None:
+                proxy = game.pending_tile.uid
+            if proxy is None and game.players[game.player].hand:
+                proxy = game.players[game.player].hand[0].uid
+            ready, _ = self.model.threat.estimate(game, [Tile(proxy)])
+            chances = tuple(ready[(game.player + offset) % 4] for offset in (1, 2, 3))
+            row = np.asarray([[*leaf.row(action), *chances]], dtype=np.float32)
+            score = float(self.model.leaf.values(row, self.objective,
+                                                Table.from_position(game).scores[game.player])[0])
         if self.model.action is not None:
             probability = float(self.model.action.predict(action_features(game, [action]))[0, 1])
-            score += 0.35 * (np.log(np.clip(probability, 1e-5, 1.0)) + 2.0)
+            score += 0.12 * (np.log(np.clip(probability, 1e-5, 1.0)) + 2.0)
         return float(np.clip(np.tanh(score), -1.5, 1.5))
 
     def choose_all(self, game: Position, native: list[Action],

@@ -15,6 +15,10 @@ PAYMENT_VALUES = (1000, 1300, 1500, 1600, 2000, 2300, 2400, 2600, 2900,
                   3200, 3900, 4300, 4800, 5200, 5800, 6400, 7700, 8000, 9600,
                   11600, 12000, 16000, 17400, 18000, 24000, 32000, 36000,
                   48000, 64000)
+PAYMENT_COLUMNS = (
+    "winner_dealer", "winner_riichi", "indicators", "hero_dealer", "live",
+    "kyoku", "relative_seat", "winner_melds", "hero_score", "winner_score",
+)
 
 
 @dataclass(frozen=True)
