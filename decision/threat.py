@@ -120,15 +120,20 @@ class ThreatModel:
         features = ThreatFeatures(pos)
         seats = [seat for seat in range(4) if seat != pos.player]
         ready = self.ready(pos, features)
-        indices = [(i, seat) for i, tile in enumerate(tiles) for seat in seats
+        # 普通弃牌与追立共用即时荣和风险。同牌种、同赤牌属性的实体牌也只评估一次。
+        keys = [(tile.kind, tile.aka) for tile in tiles]
+        distinct = dict(zip(keys, tiles, strict=True))
+        representatives = list(distinct.values())
+        indices = [(i, seat) for i, tile in enumerate(representatives) for seat in seats
                    if not features.guaranteed_safe(seat, tile)]
-        probabilities = np.zeros((len(tiles), 4))
+        probabilities = np.zeros((len(representatives), 4))
         if indices:
-            x = [features.danger(seat, tiles[i]) for i, seat in indices]
+            x = [features.danger(seat, representatives[i]) for i, seat in indices]
             conditional = self.ron.predict(x)[:, 1]
             i, seat = zip(*indices)
             probabilities[i, seat] = ready[list(seat)] * conditional
-        return ready, probabilities
+        lookup = {key: i for i, key in enumerate(distinct)}
+        return ready, probabilities[[lookup[key] for key in keys]]
 
     def ready(self, pos: Position, features: ThreatFeatures | None = None) -> np.ndarray:
         features = features or ThreatFeatures(pos)

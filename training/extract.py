@@ -128,12 +128,12 @@ def main():
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=10, revision=REVISION, inputs={p.name: digest(p) for p in files},
+    config = dict(version=12, revision=REVISION, inputs={p.name: digest(p) for p in files},
                   features={"leaf": FULL_FEATURES, "action": ACTION_COLUMNS,
                             "top3_action": TOP3_ACTION_COLUMNS,
                             "payment": BASE_PAYMENT_COLUMNS,
                             "action_group": "post-riichi windows, one positive candidate per observation",
-                            "action_scope": "a seat remains active after the first opponent riichi through hand end"},
+                            "action_scope": "a seat remains active from the first opponent reach declaration through hand end"},
                   splits=[args.train, args.val, args.holdout], batch=args.batch)
     header = args.output / "config.json"
     text = json.dumps(config, indent=2)

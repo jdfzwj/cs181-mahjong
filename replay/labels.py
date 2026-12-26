@@ -34,7 +34,8 @@ def _threat(game: Position, seat: int, hand: list[int], double: bool) -> tuple[f
     melds = [m.native for m in who.melds]
     tiles = [Tile(t) for t in hand]
     locked = game.visible_counts(tiles)
-    alive = [k for k in HandEvaluator(hand, melds).get_waits() if locked[k] < 4]
+    evaluator = HandEvaluator(hand, melds)
+    alive = [k for k in evaluator.get_waits() if locked[k] < 4]
     counts = counts_of(tiles)
     bits = [0.0] * len(SHAPES)
     best = 0
@@ -42,7 +43,7 @@ def _threat(game: Position, seat: int, hand: list[int], double: bool) -> tuple[f
         for shape in _shapes(counts, 4 - len(melds), kind):
             bits[SHAPES.index(shape)] = 1.0
         win = kind * 4 + 1
-        result = HandEvaluator(hand + [win], melds).calc(
+        result = evaluator.calc(
             win, [t.uid for t in game.indicators],
             Conditions(player_wind=(seat - game.dealer) % 4, round_wind=game.kyoku // 4,
                        riichi=who.riichi, double_riichi=double),

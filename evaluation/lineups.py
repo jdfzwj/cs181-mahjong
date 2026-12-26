@@ -64,6 +64,8 @@ def opponent(match, teacher, hero, name, top3):
 def record(stats, hero, order):
     fields = ("hero_seat", "hero_rank", "hero_score", "hands", "wins", "deal_ins")
     switched = stats["post_riichi_hands"]
+    if len(switched) != hero.triggered:
+        raise RuntimeError("接管事件和接管小局统计不一致")
     return {**{k: stats[k] for k in fields}, "opponents": order,
             "switch_hands": hero.triggered, "switch_ms": hero.times,
             "switch_wins": sum(hand["win"] for hand in switched),
@@ -186,7 +188,7 @@ def main():
     hero = dict(loader=args.policy_loader, checkpoint=str(args.checkpoint) if args.checkpoint else None,
                 options=options)
     setup = dict(
-        evaluation="full-action-after-single-riichi",
+        evaluation="full-action-from-opponent-reach",
         seeds=[seed for _, seed in jobs], workers=args.workers, device=args.device, rules="tenhou",
         echo=hero, top3=str(args.top3), top3_actions=str(args.top3_actions) if args.top3_actions else None,
         opponents=list(OPPONENTS), hero_policies=list(HEROES),

@@ -19,15 +19,9 @@ class TakeoverSeat(MortalSeat):
         self.triggered = 0
         self.first_prefix = None
 
-    def begin_window(self, positions) -> None:
-        """在任何响应提交前，同时切换本家与混合桌对手。"""
-        position = positions.get(self.seat)
-        if self.active or position is None:
-            return
-        accepted = position.history.accepted
-        if accepted.bit_count() != 1 or accepted & (1 << self.seat):
-            return
-        if position.players[self.seat].riichi or len(position.actions) <= 1:
+    def on_riichi_declared(self, actor: int) -> None:
+        """对手发出 reach 后、打出宣言牌前，切换本家与混合桌对手。"""
+        if self.active or actor == self.seat:
             return
         self.triggered += 1
         self.active = True
@@ -72,9 +66,11 @@ class SwitchingOpponent(MortalSeat):
     def __init__(self, match, teacher, hero, agent):
         super().__init__(match, teacher)
         self.hero, self.agent = hero, agent
+        self.using_mortal = True
 
     def react(self, position):
-        if not self.hero.active:
+        self.using_mortal = not self.hero.active
+        if self.using_mortal:
             return super().react(position)
         seat = position.player
         self.teacher.observe(self.match.observations[seat], act=False)
@@ -84,3 +80,9 @@ class SwitchingOpponent(MortalSeat):
         if isinstance(action, Discard) and action.riichi:
             self.teacher.declare(seat, act=False)
         return action
+
+    def choose_riichi_discard(self, position: Position, planned: Discard) -> Choice:
+        # react 已把立直宣言送进该席的 Mortal 会话。下一次实际出牌由切换后的策略决定。
+        if self.using_mortal and self.hero.active and len(position.actions) > 1:
+            return self.agent.react(position)
+        return planned

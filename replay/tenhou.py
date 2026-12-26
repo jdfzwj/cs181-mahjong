@@ -189,8 +189,6 @@ def replay_actions_before_events[T](
 
     def collect_choice(obs, event, index):
         actor = obs.player_id
-        if history.accepted.bit_count() == 1 and not history.accepted & (1 << actor):
-            active_seats.add(actor)
         # 局外的和牌也提供支付标签。
         if active_only and actor not in active_seats and event["type"] != "hora":
             return
@@ -210,6 +208,7 @@ def replay_actions_before_events[T](
     for index, event in enumerate(events):
         kind = event["type"]
         if kind == "reach":
+            active_seats.update(seat for seat in range(4) if seat != event["actor"])
             pending = event
             continue
         if kind == "hora":
@@ -254,9 +253,7 @@ def replay_actions_before_events[T](
         for actor in env.active_players:
             if actor == event["actor"]:
                 continue
-            if history.accepted.bit_count() == 1 and not history.accepted & (1 << actor):
-                active_seats.add(actor)
-            if following == "tsumo" and history.accepted & ~(1 << actor):
+            if following == "tsumo" and actor in active_seats:
                 collect_choice(env.get_observation(actor), {"type": "none", "actor": actor}, index)
     if pending:
         raise ParseError("缺少立直宣言牌")

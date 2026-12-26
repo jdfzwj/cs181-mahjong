@@ -1,4 +1,4 @@
-"""四家 Mortal S42 开局，比较原席位与单家立直后接管该席位的完整半庄结果。
+"""四家 Mortal S42 开局，比较原席位与对手立直后接管该席位的完整半庄结果。
 
 play 保留自定义策略整场对战接口。命令行默认运行配对接管，每个种子轮换四席。
 用 --output 将报告写入新的 JSON 文件。
@@ -114,7 +114,7 @@ def main() -> None:
         bootstrap = np.random.default_rng(181).choice(delta, size=(4000, len(delta))).mean(axis=1)
         ci = np.quantile(bootstrap, [0.025, 0.975]).tolist()
     report = {
-        "protocol": "四家 Mortal S42 开局。单家立直后固定一席接管主动弃牌，逐局重置。每种子四席轮换。",
+        "protocol": "四家 Mortal S42 开局。首名对手宣言立直时接管，从宣言牌开始生效，逐局重置。每种子四席轮换。",
         "control_mean_rank": 2.5, "control_fourth_rate": 0.25, "seed_blocks": len(delta),
         "rank_change": float(delta.mean()), "bootstrap_95_ci": ci,
         "takeover": {"hands": sum(r["takeover_hands"] for r in rows), "decisions": len(times),

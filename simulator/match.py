@@ -8,7 +8,7 @@ Match.step 拆成宣言和宣言牌两步提交。
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 import json
 from typing import Protocol
@@ -93,8 +93,9 @@ class Match:
         if not self.positions:
             raise RuntimeError("RiichiEnv 未返回行动者")
 
-    def step(self, choices: dict[int, Choice]) -> HandResult | None:
-        """同一次响应窗口的所有选择一并提交，优先级和多家荣和交给引擎。"""
+    def step(self, choices: dict[int, Choice], *,
+             on_riichi: Callable[[Position, Discard], Choice] | None = None) -> HandResult | None:
+        """一并提交响应。若有立直宣言，在打出宣言牌前调用 on_riichi。"""
         if self.finished or choices.keys() != self.positions.keys():
             raise ValueError("须为当前所有行动者各提供一个动作")
         try:
@@ -105,11 +106,19 @@ class Match:
         self.observations = self.env.step(actions)
         for seat, choice in choices.items():
             if isinstance(choice, Discard) and choice.riichi:
-                events = [json.loads(item) for item in self.observations[seat].new_events()]
+                observation = self.observations[seat]
+                events = [json.loads(item) for item in observation.new_events()]
                 self._history[seat] = self._history[seat].advance(events)
-                discard = next(a for a in self.observations[seat].legal_actions()
-                               if a.action_type == ActionType.DISCARD and a.tile == choice.uid)
-                self.observations = self.env.step({seat: discard})
+                discards = {Discard(a.tile): a for a in observation.legal_actions()
+                            if a.action_type == ActionType.DISCARD}
+                chosen = Discard(choice.uid)
+                if on_riichi is not None:
+                    position = Position.from_observation(observation, self.live_count, list(discards),
+                                                         self._history[seat])
+                    chosen = on_riichi(position, chosen)
+                if chosen not in discards:
+                    raise ValueError("立直宣言牌必须从当前合法弃牌中选择")
+                self.observations = self.env.step({seat: discards[chosen]})
         result = None
         if self.finished or previous != (self.kyoku, self.env.honba):
             # 半庄模式下引擎可能已发了下一局。只向外提供上一局的结算事件。
@@ -139,13 +148,20 @@ class Match:
         """从当前决策点打到本局结算。同一响应窗口的所有选择一起提交。"""
         if self.finished or len(agents) != 4:
             raise ValueError("需要未结束的对局和四家策略")
+        declarations = [callback for agent in agents
+                        if (callback := getattr(agent, "on_riichi_declared", None)) is not None]
+        discard_selectors = [getattr(agent, "choose_riichi_discard", None) for agent in agents]
+
+        def on_riichi(position: Position, planned: Discard) -> Choice:
+            for notify in declarations:
+                notify(position.player)
+            select = discard_selectors[position.player]
+            return planned if select is None else select(position, planned)
+
+        callback = on_riichi if declarations or any(discard_selectors) else None
         while True:
-            for agent in agents:
-                begin = getattr(agent, "begin_window", None)
-                if begin is not None:
-                    begin(self.positions)
             choices = {seat: agents[seat].react(pos) for seat, pos in self.positions.items()}
-            result = self.step(choices)
+            result = self.step(choices, on_riichi=callback)
             if result is not None:
                 for seat, agent in enumerate(agents):
                     callback = getattr(agent, "on_hand_end", None)

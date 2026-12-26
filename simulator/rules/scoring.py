@@ -37,7 +37,7 @@ def extra_uid(hand: list[Tile], kind: int) -> int:
 def score_win(game: Position, hand: list[Tile], kind: int, riichi=False, tsumo=False):
     who = game.players[game.player]
     win = extra_uid(hand, kind)
-    evaluator = HandEvaluator([t.uid for t in hand] + [win], [m.native for m in who.melds])
+    evaluator = HandEvaluator([t.uid for t in hand], [m.native for m in who.melds])
     conditions = Conditions(
         tsumo=tsumo, riichi=riichi or who.riichi,
         player_wind=(game.player - game.dealer) % 4, round_wind=game.kyoku // 4,
@@ -64,15 +64,16 @@ def win_conditions(game: Position, *, tsumo: bool, riichi: bool | None = None) -
     )
 
 
-def visible_win(game: Position, action: Action):
-    """确定本家可见和牌的牌形与打点，隐藏里宝牌由调用方补足。"""
+def visible_win(game: Position, action: Action, *, ura_indicators: list[int] | None = None):
+    """按引擎相同的和牌前手牌计分。回放训练可以另传实际里宝牌。"""
     tsumo = action.action_type == ActionType.TSUMO
     tile = action.tile
     if tile is None:
         tile = game.draw if tsumo else game.pending_tile.uid
     own = game.players[game.player]
     tiles = [item.uid for item in own.hand]
-    if not tsumo:
-        tiles.append(tile)
+    if tsumo:
+        tiles.remove(tile)
     evaluator = HandEvaluator(tiles, [meld.native for meld in own.melds])
-    return evaluator.calc(tile, [item.uid for item in game.indicators], win_conditions(game, tsumo=tsumo))
+    return evaluator.calc(tile, [item.uid for item in game.indicators],
+                          conditions=win_conditions(game, tsumo=tsumo), ura_indicators=ura_indicators)

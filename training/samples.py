@@ -24,7 +24,7 @@ from replay.houou import GameLog
 from replay.settlement import RecordedHand, final_scores, settle_hand, start_table
 from replay.tenhou import ParseError, iter_hands, replay_actions_before_events, replay_discards_before_events
 from simulator import Discard
-from simulator.rules.scoring import win_conditions
+from simulator.rules.scoring import visible_win
 from simulator.rules.tiles import Tile
 from simulator.settlement import Payment, ranks
 
@@ -153,7 +153,7 @@ def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
 
     def collect(env, position, choices, shown, event, index, active):
         if isinstance(shown, Action) and shown.action_type in (ActionType.RON, ActionType.TSUMO):
-            payments.extend(_payment_samples(env, position, shown, event))
+            payments.extend(_payment_samples(position, shown, event))
         if not active or len(choices) < 2:
             return None
         player = position.player
@@ -190,19 +190,17 @@ def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
     return top3_rows, payments, tenpai_rows, leaf_rows, event_rows
 
 
-def _payment_samples(env, position, shown: Action, event: dict) -> list[tuple]:
+def _payment_samples(position, shown: Action, event: dict) -> list[tuple]:
     """从真实和牌与里宝牌复算整组支付共享的基本点。"""
     winner = position.player
     tsumo = shown.action_type == ActionType.TSUMO
-    tile = shown.tile if shown.tile is not None else position.draw
+    tile = shown.tile if shown.tile is not None else (
+        position.draw if tsumo else position.pending_tile.uid if position.pending_tile is not None else None
+    )
     if tile is None:
         return []
-    dora = [marker.uid for marker in position.indicators]
     ura = [mjai_to_tid(marker) for marker in event.get("ura_markers", ())]
-    known_tiles = env.hands[winner] if tsumo else [*env.hands[winner], tile]
-    hand = HandEvaluator(known_tiles, env.melds[winner])
-    conditions = win_conditions(position, tsumo=tsumo)
-    result = hand.calc(tile, [*dora, *ura], conditions)
+    result = visible_win(position, shown, ura_indicators=ura)
     if not result.is_win:
         return []
     dealer = winner == position.dealer
@@ -211,7 +209,7 @@ def _payment_samples(env, position, shown: Action, event: dict) -> list[tuple]:
     samples = [(*base_payment_features(position, winner, payer, candidate), base)
                for candidate in (None, Tile(tile))]
     if position.players[winner].riichi:
-        public = hand.calc(tile, dora, conditions)
+        public = visible_win(position, shown)
         if public.is_win:
             minimum = base_from_result(public, tsumo=tsumo, dealer=dealer)
             samples.append((*base_payment_features(position, winner, payer, Tile(tile), minimum), base))
