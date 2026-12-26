@@ -92,9 +92,12 @@ def targets(path, ready, rank):
 
 
 def blocks(paths, name, size):
+    return batch_rows((read(path, name) for path in paths), size)
+
+
+def batch_rows(shards, size):
     rows, labels, n = [], [], 0
-    for path in paths:
-        x, y = read(path, name)
+    for x, y in shards:
         rows.append(x)
         labels.append(y)
         n += len(x)
@@ -131,10 +134,37 @@ def export_trees(model, classifier: bool) -> dict:
     }}
 
 
-def train(paths, name, classes, *, rounds, block_size):
+def train_trees(batches, name, classes, *, rounds, max_leaf_nodes=15, max_depth=5):
     from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 
     trees, counts = [], []
+    estimator_cls = HistGradientBoostingClassifier if classes else HistGradientBoostingRegressor
+    for x, y in batches:
+        estimator = estimator_cls(max_iter=rounds, max_leaf_nodes=max_leaf_nodes, max_depth=max_depth, max_bins=64,
+                                  min_samples_leaf=80, early_stopping=False, l2_regularization=4,
+                                  learning_rate=0.15, random_state=181).fit(x, y)
+        tree = export_trees(estimator, bool(classes))
+        if classes and len(estimator.classes_) != classes:
+            tree = dict(kind="projected", data=dict(labels=estimator.classes_.tolist(), predictor=tree))
+        check = load_predictor(tree, x.shape[1], classes).predict(x[:500])
+        if classes:
+            expected = np.zeros_like(check)
+            probabilities = estimator.predict_proba(x[:500])
+            if len(estimator.classes_) == 1:
+                expected[:, estimator.classes_[0]] = 1.0
+            else:
+                expected[:, estimator.classes_] = probabilities
+        else:
+            expected = estimator.predict(x[:500])
+        if not np.allclose(check, expected, atol=1e-5):
+            raise RuntimeError(f"{name} 提升树导出不一致")
+        trees.append(tree)
+        counts.append(len(y))
+        print(name, "hist", sum(counts), flush=True)
+    return dict(kind="ensemble", data=dict(counts=counts, models=trees))
+
+
+def train(paths, name, classes, *, rounds, block_size):
     gram = rhs = None
     # 分类采用小批量 Adam 优化带 L2 的多项 Logistic，标准化参数仅来自训练集。
     for path in paths:
@@ -183,30 +213,8 @@ def train(paths, name, classes, *, rounds, block_size):
                     weights -= lr * (m / (1 - .9**step)) / (np.sqrt(v / (1 - .999**step)) + 1e-7)
             print(name, "logistic", epoch + 1, flush=True)
         linear = dict(kind="logistic", data=dict(base, coef=weights.tolist()))
-    for x, y in blocks(paths, name, block_size):
-        cls = HistGradientBoostingClassifier if classes else HistGradientBoostingRegressor
-        estimator = cls(max_iter=rounds, max_leaf_nodes=15, max_depth=5, max_bins=64,
-                        min_samples_leaf=80, early_stopping=False, l2_regularization=4,
-                        learning_rate=0.15, random_state=181).fit(x, y)
-        tree = export_trees(estimator, bool(classes))
-        if classes and len(estimator.classes_) != classes:
-            tree = dict(kind="projected", data=dict(labels=estimator.classes_.tolist(), predictor=tree))
-        check = load_predictor(tree, d, classes).predict(x[:500])
-        if classes:
-            expected = np.zeros_like(check)
-            probabilities = estimator.predict_proba(x[:500])
-            if len(estimator.classes_) == 1:
-                expected[:, estimator.classes_[0]] = 1.0
-            else:
-                expected[:, estimator.classes_] = probabilities
-        else:
-            expected = estimator.predict(x[:500])
-        if not np.allclose(check, expected, atol=1e-5):
-            raise RuntimeError(f"{name} 提升树导出不一致")
-        trees.append(tree)
-        counts.append(len(y))
-        print(name, "hist", sum(counts), int(n), flush=True)
-    return {linear["kind"]: linear, "hist": dict(kind="ensemble", data=dict(counts=counts, models=trees))}
+    hist = train_trees(blocks(paths, name, block_size), name, classes, rounds=rounds)
+    return {linear["kind"]: linear, "hist": hist}
 
 
 def payment_support(paths):

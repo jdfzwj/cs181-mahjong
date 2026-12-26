@@ -17,20 +17,59 @@
 
 ## 全动作验证结果
 
-共 1,536 场半庄，所有种子的四席均通过首次接管前的公开历史检查。其中沿用前 24 个种子的逐场记录，新增 72 个种子在 WSL 上用 12 个进程耗时 7 分 42 秒。净得点按终局点数减起始 25,000 点计算。下表的和牌率及放铳率以接管小局为分母。
+当前 ECHO 使用批量推理、结算复用、吃碰后的弃牌前瞻和残差叶子估值。下表使用原有 96 个种子，每组 384 场半庄。WSL 使用 12 个进程跑完四组耗时 9 分 18 秒。和牌率及放铳率以接管小局为分母，净得点按终局点数减起始 25,000 点计算。
 
 | 本家 | 平均顺位 | 四位率 | 平均净得点 | 接管小局 | 和牌率 | 放铳率 | P50/P95 毫秒 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| ECHO | 2.560 | 26.82% | −1,080 | 1,802 | 10.04% | 14.82% | 85.5 / 117.5 |
+| ECHO | 2.448 | 23.70% | +77 | 1,805 | 11.41% | 13.19% | 15.6 / 42.5 |
 | Mortal | 2.456 | 23.44% | +940 | 1,863 | 12.18% | 10.74% | 6.7 / 10.5 |
 | Top3 | 2.445 | 23.44% | +1,328 | 1,804 | 11.70% | 11.86% | 3.3 / 5.9 |
 | Greedy | 2.768 | 36.20% | −3,437 | 1,757 | 13.49% | 25.95% | 0.5 / 2.0 |
 
-ECHO 相对 Greedy 的配对顺位差为 −0.208，95% 区间为 [−0.323, −0.091]。相对 Mortal 与 Top3 分别为 +0.104 [−0.016, +0.229] 和 +0.115 [−0.024, +0.253]，两个区间都跨零。ECHO 选择了 753 次吃、347 次碰和 46 次杠，10,212 次接管决策中有 1,888 次（18.49%）超过 100 毫秒。
+ECHO 相对 Greedy 的配对顺位差为 −0.320，95% 区间为 [−0.435, −0.201]。相对 Mortal 与 Top3 分别为 −0.008 [−0.109, +0.099] 和 +0.003 [−0.109, +0.125]。ECHO 的 10,168 次接管决策均在 100 毫秒以内。
 
 离线分区处理了 100,000 / 4,800 / 4,800 场半庄。124 场因结算解析失败跳过。全动作 Top3 的第三轮训练取得最低调参集 Log Loss，留出集首选命中率为 74.65%，前三命中率为 96.06%，Log Loss 为 0.666。支付模型选中提升树，留出集 Log Loss 为 1.801，Brier Score 为 0.768。
 
-对局报告和逐场记录位于 `data/validation-mixed/full-action-96/`，预测质量和概率校准结果位于 `data/full-action/model/metrics.json`。
+### ECHO 改动对照
+
+| ECHO 配置 | 平均顺位 | 接管和牌率 | 接管放铳率 | P95 毫秒 |
+|---|---:|---:|---:|---:|
+| 原全动作版 | 2.560 | 10.04% | 14.82% | 117.5 |
+| 批量推理与结算复用 | 2.560 | 10.04% | 14.82% | 39.4 |
+| 再加入吃碰后的弃牌前瞻 | 2.521 | 10.33% | 12.43% | 41.2 |
+| 吃碰前瞻加危险度校准 | 2.529 | 10.12% | 12.13% | 41.5 |
+| 吃碰前瞻加残差叶子估值 | 2.448 | 11.41% | 13.19% | 42.5 |
+
+- 批量推理和结算复用在 384 场 ECHO 对局中复现了原版的成绩及动作计数。吃碰前瞻按鸣牌成立后的手牌枚举合法弃牌，对最优弃牌估值。吃碰合计从 1,100 次降至 537 次。
+- 残差叶子以当前场况的半庄价值为基线，使用 898.8 万条继续分支训练提升树，拟合后续价值与基线的差。训练行使用同一折的样本外顺位模型计算基线和下一局价值标签。调参集 RMSE 从 0.26209 降至 0.25829，留出集从 0.26125 降至 0.25778。96 种子下当前 ECHO 相对原全动作版的配对顺位差为 −0.112 [−0.227, +0.003]。
+- 危险度按对手是否立直分别做保序回归校准，留出集 Log Loss 从 0.29605 降至 0.29567。相对吃碰前瞻版的配对顺位差为 +0.008 [−0.039, +0.055]。推荐权重使用原危险度模型。
+
+### 新种子复验
+
+在 48 个新种子（`181909001–181909048`）上按相同混合桌协议复验，每组 192 场。原策略使用批量推理以便比较，两次各用约 5 分钟。当前 ECHO 平均顺位为 2.557，原策略为 2.609，配对差为 −0.052 [−0.214, +0.109]。当前 ECHO 的平均净得点为 −1,760，配对比原策略少 882 点，95% 区间为 [−2,537, +765]。
+
+| 对照本家 | 对照平均顺位 | ECHO 减对照的顺位差及 95% 区间 |
+|---|---:|---:|
+| Mortal | 2.359 | +0.198 [+0.083, +0.313] |
+| Top3 | 2.505 | +0.052 [−0.094, +0.203] |
+| Greedy | 2.891 | −0.333 [−0.495, −0.177] |
+
+两批种子上 ECHO 相对原版的顺位点估计均改善，配对区间都跨零。新种子上仍落后于 Mortal。逐场记录位于 `data/validation-mixed/` 下的 `full-action-96`、`without-call-lookahead-96`、`optimized-96`、`calibrated-96`、`residual-leaf-96` 和 `fresh-48-{original,residual}`。
+
+### 叶子模型容量与分局势结果
+
+在相同的 898.8 万条训练样本上，将残差叶子模型的提升轮数从 36 增至 72，最大叶节点数从 15 增至 31，最大树深从 5 增至 8。调参集 RMSE 从 0.25829 降至 0.25629，留出集从 0.25778 降至 0.25582。
+
+复用上述 48 个种子比较模型容量，每组 192 场半庄。加宽版用时约 5 分钟，4,778 次接管决策均在 100 毫秒以内。
+
+| ECHO 叶子模型 | 平均顺位 | 平均净得点 | 和牌率 | 放铳率 | P95 毫秒 |
+|---|---:|---:|---:|---:|---:|
+| 残差叶子 | 2.557 | −1,760 | 9.25% | 13.87% | 42.4 |
+| 加宽残差叶子 | 2.542 | −906 | 10.22% | 14.18% | 41.8 |
+
+加宽版相对原残差版的配对顺位差为 −0.016 [−0.125, +0.094]，仍使用 96 种子验证里的残差叶子作为推荐权重。加宽版相对 Mortal 的配对顺位差为 +0.182 [+0.047, +0.312]。
+
+按首次接管的局面分组，残差版在听牌时的和牌率为 24.8%，Mortal 为 32.1%。加宽版该组和牌率为 32.2%，放铳率为 24.7%，Mortal 放铳率为 20.7%。牌山后半段三者放铳率分别为 17.7%、15.9% 和 10.3%。分组按各策略实际遇到的接管小局统计。后续接管局面会随此前动作分歧而变化。分组报告和逐场明细位于 `data/validation-mixed/diagnostics-48/` 和 `data/validation-mixed/wider-leaf-48/`。
 
 ## 历史四阵容对照
 
@@ -75,7 +114,7 @@ Rank-D1 每组接管约 44% 的小局，决策 P95 在 4.66 至 6.12 毫秒之�
 
 在 WSL 通过 `--policy-loader` 传入自训策略加载器。评估进程各加载一次权重，加载器接受 `--checkpoint` 和可选的 `--policy-options`，并返回无参工厂。工厂为每场创建一个实现 `react(position)` 的策略实例。接管时策略收到本家可见局面与完整合法动作。`Discard(uid, riichi=True)` 仍是研究层把立直宣言和宣言牌合并后的联合动作，吃、碰、杠、和牌、流局和跳过保留 RiichiEnv 原生动作。
 
-ECHO 使用一层前瞻，以期望最终顺位为目标。概率节点先处理立即放铳，再预测下次本家决策前的小局结算。局末枚举学习得到的基本点档位，按规则结算四家点数，并对每个可达的下一局预测顺位。尚可继续的分支在截断时使用局中价值。已知本家的和牌牌形用规则计算，隐藏的里宝牌保留为条件支付分布。
+ECHO 使用一层前瞻，以期望最终顺位为目标。概率节点先处理立即放铳，再预测下次本家决策前的小局结算。吃碰先评估成立后的合法弃牌，同时响应的优先级由实战引擎裁决。局末枚举学习得到的基本点档位，按规则结算四家点数，并对每个可达的下一局预测顺位。继续分支在截断时使用局中价值。已知本家的和牌牌形用规则计算，隐藏的里宝牌保留为条件支付分布。
 
 在 WSL 抽取完整半庄分区并训练。调参集用于模型选择，留出集用于预测质量报告。
 
@@ -84,16 +123,31 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THRE
 .venv/bin/python -m training.extract --parquet data/houou-6k --output data/full-action/features --workers 20 --batch 32
 .venv/bin/python -m training.fit --input data/full-action/features --output data/full-action/model \
   --top3 data/models/top3-70e11de.pt --top3-action-device cuda
+.venv/bin/python -m training.refit_leaf --input data/full-action/features \
+  --checkpoint data/full-action/model/planning.json.gz \
+  --output data/full-action/residual-leaf
 ```
 
-以下命令在新目录复跑 96 种子混合桌。单种子冒烟可用 `--seeds 1` 写入单独目录。历史四阵容的逐场结果位于 `data/lineups-r1/`。
+使用 `training.calibrate` 可单独复跑危险度校准，输入和基础权重同上，输出到 `data/full-action/calibrated`。基础模型、残差模型与校准模型各自的离线指标保存在对应目录的 `metrics.json`。
+
+复跑加宽叶子模型时，沿用同一特征目录并使用残差叶子作为基线。
 
 ```bash
+.venv/bin/python -m training.refit_leaf --input data/full-action/features \
+  --checkpoint data/full-action/residual-leaf/planning.json.gz \
+  --fold-dir data/full-action/model --rounds 72 --max-leaf-nodes 31 --max-depth 8 \
+  --output data/full-action/wider-leaf
+```
+
+以下命令在新目录复跑 96 种子混合桌。复跑新种子使用 `--start 181909001 --seeds 48`。使用基础权重并传入 `--policy-options '{"call_lookahead":false}'` 可复跑带批量推理的原策略。单种子冒烟可用 `--seeds 1` 写入单独目录。历史四阵容的逐场结果位于 `data/lineups-r1/`。
+
+```bash
+c++ -O3 -shared -fPIC decision/forest.cpp -o data/forest.so
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   CS181_FOREST=data/forest.so .venv/bin/python -m evaluation.lineups \
   --policy-loader decision.planning:load_echo_factory \
-  --checkpoint data/full-action/model/planning.json.gz \
+  --checkpoint data/full-action/residual-leaf/planning.json.gz \
   --top3-actions data/full-action/model/top3-action.json.gz \
   --seeds 96 --workers 12 \
-  --root data/validation-mixed/full-action-96-rerun
+  --root data/validation-mixed/residual-leaf-96-rerun
 ```

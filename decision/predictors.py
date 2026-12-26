@@ -102,10 +102,7 @@ def load_predictor(payload: dict, columns: int, classes: int | None = None):
         ensemble = Ensemble([load_predictor(m, columns, classes) for m in data["models"]],
                             np.asarray(data["counts"], float))
         library = os.environ.get("CS181_FOREST")
-        if (library and (classes is None or classes <= 32)
-                and all(isinstance(m, BoostedTrees) and m.temperature == 1 for m in ensemble.models)):
-            return NativeForest(ensemble, columns, classes, library)
-        return ensemble
+        return _native_ensemble(ensemble, columns, classes, library) if library else ensemble
     if kind == "logistic" and classes:
         return Logistic.load(data, columns, classes)
     if kind == "linear" and classes is None:
@@ -115,6 +112,9 @@ def load_predictor(payload: dict, columns: int, classes: int | None = None):
     if kind == "projected" and classes:
         return ProjectedClasses(load_predictor(data["predictor"], columns, len(data["labels"])),
                                 data["labels"], classes)
+    if kind == "binary_calibration" and classes == 2:
+        return BinaryCalibration(load_predictor(data["predictor"], columns, classes),
+                                 data["group_column"], data["curves"], columns)
     raise ValueError(f"未知预测器 {kind}")
 
 
@@ -141,6 +141,61 @@ class ProjectedClasses:
         output = np.zeros((*probabilities.shape[:-1], self.classes), dtype=np.float64)
         output[..., self.labels] = probabilities
         return output
+
+
+class BinaryCalibration:
+    """按可见的二元特征选择校准曲线，输出校准后的伯努利分布。"""
+
+    def __init__(self, model: Predictor, group_column: int, curves: list, columns: int):
+        if not 0 <= group_column < columns or len(curves) != 2:
+            raise ValueError("校准分组与预测器特征不匹配")
+        self.model, self.group_column = model, group_column
+        self.curves = []
+        for curve in curves:
+            if curve is None:
+                self.curves.append(None)
+                continue
+            knots, values = (np.asarray(curve[key], dtype=float) for key in ("knots", "values"))
+            if (knots.ndim != 1 or len(knots) == 0 or values.shape != knots.shape
+                    or not np.isfinite(knots).all() or not np.isfinite(values).all()
+                    or knots[0] < 0 or knots[-1] > 1 or np.any(np.diff(knots) <= 0)
+                    or values[0] < 0 or values[-1] > 1 or np.any(np.diff(values) < 0)):
+                raise ValueError("二元校准曲线无效")
+            self.curves.append((knots, values))
+
+    def probabilities(self, p: np.ndarray, groups: np.ndarray) -> np.ndarray:
+        adjusted = p.copy()
+        for group, curve in enumerate(self.curves):
+            if curve is not None:
+                selected = groups == group
+                adjusted[selected] = np.interp(p[selected], *curve)
+        return adjusted
+
+    def predict(self, features) -> np.ndarray:
+        rows = np.asarray(features)
+        probabilities = np.atleast_2d(self.model.predict(rows))[:, 1]
+        adjusted = self.probabilities(probabilities, np.atleast_2d(rows)[:, self.group_column])
+        result = np.column_stack((1 - adjusted, adjusted))
+        return result[0] if rows.ndim == 1 else result
+
+
+def _native_ensemble(ensemble, columns, classes, library):
+    models = ensemble.models
+    first = models[0]
+    if isinstance(first, ProjectedClasses) and 1 < len(first.labels) <= 32 and all(
+        isinstance(model, ProjectedClasses) and model.labels == first.labels for model in models
+    ):
+        # 支付和赢家模型的分片往往只拟合训练集中出现过的同一组类别。
+        inner = Ensemble([model.model for model in models], ensemble.weights)
+        predictor = _native_ensemble(inner, columns, len(first.labels), library)
+        if isinstance(predictor, NativeForest):
+            return ProjectedClasses(predictor, first.labels, classes)
+    if isinstance(first, BoostedTrees) and (classes is None or classes <= 32) and all(
+        isinstance(model, BoostedTrees) and model.temperature == 1 and model.roots.shape == first.roots.shape
+        for model in models
+    ):
+        return NativeForest(ensemble, columns, classes, library)
+    return ensemble
 
 
 class NativeForest:

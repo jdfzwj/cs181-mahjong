@@ -74,16 +74,24 @@ def _outcomes(hands: list[dict]) -> dict:
     }
 
 
+def group_hands(hands: list[dict]) -> dict:
+    """按首次接管时的公开场况汇总接管小局。"""
+    groups = defaultdict(lambda: defaultdict(list))
+    for hand in hands:
+        for axis, value in hand["tags"].items():
+            groups[axis][value].append(hand)
+    return {
+        axis: {value: _outcomes(items) for value, items in buckets.items()}
+        for axis, buckets in groups.items()
+    }
+
+
 def summarize(rows: list[dict]) -> dict:
     """按半庄汇总顺位与得点，按小局汇总和牌、放铳。"""
     if not rows:
         raise ValueError("需要至少一个完整半庄")
     hands = sum(row["hands"] for row in rows)
     post = [hand for row in rows for hand in row["post_riichi_hands"]]
-    groups = defaultdict(lambda: defaultdict(list))
-    for hand in post:
-        for axis, value in hand["tags"].items():
-            groups[axis][value].append(hand)
     return {
         "hero_mean_rank": sum(row["hero_rank"] for row in rows) / len(rows),
         "hero_wins": sum(row["hero_rank"] == 1 for row in rows),
@@ -96,10 +104,7 @@ def summarize(rows: list[dict]) -> dict:
         "post_riichi": {
             **_outcomes(post),
             "trigger_rate": len(post) / hands,
-            "groups": {
-                axis: {value: _outcomes(items) for value, items in buckets.items()}
-                for axis, buckets in groups.items()
-            },
+            "groups": group_hands(post),
         },
     }
 

@@ -15,7 +15,7 @@ from .actions import ACTION_NAMES, action_name, post_action_hand, post_action_sh
 from .predictors import Predictor
 from .state import TurnView
 from .threat import ThreatFeatures
-from .value import RANK_FEATURES, rank_features
+from .value import RANK_FEATURES, RANK_UTILITY, rank_features
 
 BASE = (
     "live", "turn", "declare", "open", "riichi_count", "dealer_riichi", "melds_other",
@@ -27,6 +27,7 @@ FEATURES = (*BASE, "ready_right", "ready_across", "ready_left")
 ACTION_CONTEXT = tuple(f"action_{name}" for name in ACTION_NAMES)
 FULL_FEATURES = (*BASE, *ACTION_CONTEXT, *FEATURES[-3:])
 EVENTS = ("continue", "hero_win", "hero_deal_in", "opponent_tsumo", "opponent_ron", "draw", "abort")
+TABLE_COLUMNS = slice(BASE.index(RANK_FEATURES[0]), len(BASE))
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,3 +175,25 @@ class LeafModel:
         if objective == "points":
             return current + 1000 * self.points.predict(x)
         return np.clip(self.rank.predict(x), -1.5, 1.5)
+
+
+@dataclass(frozen=True)
+class RankResidual:
+    """用局中手牌与威胁特征修正同一张桌况的半庄价值。"""
+
+    rank: Predictor
+    correction: Predictor
+
+    @staticmethod
+    def baseline(rank: Predictor, features: np.ndarray) -> np.ndarray:
+        return rank.predict(features[..., TABLE_COLUMNS]) @ RANK_UTILITY
+
+    def predict(self, features) -> np.ndarray:
+        rows = np.asarray(features)
+        if rows.ndim == 2:
+            # 同一决策的候选动作通常共享场况。
+            unique, inverse = np.unique(rows[:, TABLE_COLUMNS], axis=0, return_inverse=True)
+            baseline = (self.rank.predict(unique) @ RANK_UTILITY)[inverse]
+        else:
+            baseline = self.baseline(self.rank, rows)
+        return np.clip(baseline + self.correction.predict(rows), -1.5, 1.5)

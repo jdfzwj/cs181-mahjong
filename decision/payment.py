@@ -75,23 +75,26 @@ def ura_base_points(position: Position, tile: Tile, result, *, tsumo: bool) -> t
 
 def win_payment(position: Position, winner: int, payer: int | None, base: int) -> Payment:
     seat = position.player
-    relative = (winner - seat) % 4
-    dealer = position.dealer
+    return relative_win_payment((position.dealer - seat) % 4, (winner - seat) % 4,
+                                None if payer is None else (payer - seat) % 4, base)
+
+
+def relative_win_payment(dealer: int, winner: int, payer: int | None, base: int) -> Payment:
+    """用本家相对座次构造支付模板，可跨局面复用。"""
     scores, bonus = [0] * 4, [0] * 4
     payers = [other for other in range(4) if other != winner] if payer is None else [payer]
     for other in payers:
-        index = (other - seat) % 4
         multiple = (2 if dealer in (winner, other) else 1) if payer is None else (
             6 if winner == dealer else 4
         )
         points = rounded(base, multiple)
-        scores[relative] += points
-        scores[index] -= points
+        scores[winner] += points
+        scores[other] -= points
         honba = 100 if payer is None else 300
-        bonus[relative] += honba
-        bonus[index] -= honba
-    return Payment("win", relative, winner == dealer, tuple(scores), tuple(bonus),
-                   winners=1 << relative, payer=-1 if payer is None else (payer - seat) % 4)
+        bonus[winner] += honba
+        bonus[other] -= honba
+    return Payment("win", winner, winner == dealer, tuple(scores), tuple(bonus),
+                   winners=1 << winner, payer=-1 if payer is None else payer)
 
 
 def merge_ron(payments: tuple[Payment, ...]) -> Payment:
@@ -140,14 +143,30 @@ class BasePaymentModel:
     def distribution(self, position: Position, winner: int, payer: int | None,
                      tile: Tile | None = None, allowed: tuple[int, ...] = (),
                      known: int = 0) -> tuple[tuple[float, int], ...]:
-        legal = set(self.support(position, winner, payer))
+        return self.distributions(position, [(winner, payer, tile, allowed, known)])[0]
+
+    def distributions(self, position: Position,
+                      queries: list[tuple[int, int | None, Tile | None, tuple[int, ...], int]]
+                      ) -> list[tuple[tuple[float, int], ...]]:
+        """一次预测所有不同的可见支付特征，并逐行约束合法档位。"""
+        rows = [base_payment_features(position, winner, payer, tile, known)
+                for winner, payer, tile, _, known in queries]
+        unique = dict.fromkeys(rows)
+        predictions = dict(zip(unique, self.predictor.predict(list(unique)), strict=True)) if unique else {}
+        return [
+            self._supported_distribution(predictions[row], self.support(position, winner, payer), allowed, known)
+            for row, (winner, payer, _, allowed, known) in zip(rows, queries, strict=True)
+        ]
+
+    @staticmethod
+    def _supported_distribution(probabilities, support, allowed, known):
+        legal = set(support)
         if allowed:
             legal.intersection_update(allowed)
         if not legal:
             if known:
                 return ((1.0, known),)
             raise ValueError("和牌支付没有可用的训练类别")
-        probabilities = self.predictor.predict([base_payment_features(position, winner, payer, tile, known)])[0]
         pairs = [(float(p), points) for p, points in zip(probabilities, BASE_POINTS, strict=True)
                  if points in legal and p > 0]
         total = sum(p for p, _ in pairs)

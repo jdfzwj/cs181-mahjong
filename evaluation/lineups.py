@@ -18,7 +18,7 @@ from opponents.top3 import Top3
 from simulator import Match, Policy
 
 from .benchmark import play_match
-from .metrics import interval, timing
+from .metrics import group_hands, interval, timing
 from .policies import policy_options, resolve_factory
 from .takeover import SwitchingOpponent, TakeoverSeat
 
@@ -69,6 +69,7 @@ def record(stats, hero, order):
             "switch_wins": sum(hand["win"] for hand in switched),
             "switch_deal_ins": sum(hand["deal_in"] for hand in switched),
             "switch_net": sum(hand["net"] for hand in switched),
+            "switch_details": switched,
             "action_types": stats.get("action_types", {})}
 
 
@@ -130,6 +131,8 @@ def policy_stats(rows, ranks, seeds):
         switch_win_rate=sum(row["switch_wins"] for row in rows) / switch_hands if switch_hands else None,
         switch_deal_in_rate=sum(row["switch_deal_ins"] for row in rows) / switch_hands if switch_hands else None,
         switch_mean_net=sum(row["switch_net"] for row in rows) / switch_hands if switch_hands else None,
+        switch_groups=group_hands([hand for row in rows for hand in row["switch_details"]])
+        if all("switch_details" in row for row in rows) else {},
         action_types=dict(action_types),
         timing=timing([ms for row in rows for ms in row["switch_ms"]], {}),
     )

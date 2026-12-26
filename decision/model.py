@@ -10,7 +10,7 @@ from pathlib import Path
 from .events import EventModel
 from .actions import ACTION_COLUMNS, LEGACY_ACTION_COLUMNS
 from .events import ROLES
-from .leaf import LeafModel, FEATURES, FULL_FEATURES, EVENTS
+from .leaf import LeafModel, RankResidual, FEATURES, FULL_FEATURES, EVENTS
 from .payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_COLUMNS, BasePaymentModel, PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
@@ -45,13 +45,15 @@ class PlanningModel:
             if data["features"] != schema_v4():
                 raise ValueError("全动作模型特征定义不一致")
             models = data["models"]
+            rank = load_predictor(models["rank"], len(RANK_FEATURES), 4)
+            leaf_value = load_leaf_value(models["value"], rank)
             return cls(
                 ThreatModel(load_predictor(models["tenpai"], len(SEAT_FEATURES), 2),
                             load_predictor(models["ron"], len(DANGER_FEATURES), 2)),
-                load_predictor(models["rank"], len(RANK_FEATURES), 4),
+                rank,
                 None,
                 LeafModel(load_predictor(models["points"], len(FULL_FEATURES)),
-                          load_predictor(models["value"], len(FULL_FEATURES)),
+                          leaf_value,
                           load_predictor(models["event"], len(FULL_FEATURES), len(EVENTS))),
                 None,
                 BasePaymentModel.load(models["payment"]),
@@ -85,6 +87,13 @@ class PlanningModel:
             Logistic.load(models["rank"], len(RANK_FEATURES), 4),
             EventModel(models["events"]),
         )
+
+
+def load_leaf_value(payload: dict, rank: Predictor) -> Predictor:
+    if payload["kind"] == "rank_residual":
+        correction = load_predictor(payload["data"]["correction"], len(FULL_FEATURES))
+        return RankResidual(rank, correction)
+    return load_predictor(payload, len(FULL_FEATURES))
 
 
 def schema_v2():

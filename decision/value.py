@@ -34,6 +34,30 @@ def rank_features(table: Table, player: int) -> tuple:
     )
 
 
+def _rank_feature_batch(tables: list[Table], player: int) -> np.ndarray:
+    """为大量局末分支生成和 rank_features 列序一致的场况表示。"""
+    phase, dealer, honba, sticks = np.asarray(
+        [(table.kyoku, table.dealer, table.honba, table.sticks) for table in tables],
+    ).T
+    phase = phase.clip(max=8)
+    seats = (player + np.arange(1, 4)) % 4
+    scores = np.asarray([table.scores for table in tables])
+    own = scores[:, player]
+    gaps = (own[:, None] - scores[:, seats]) / 10000
+    # 同点时顺位按起家座次。零分差仍参与正负分差的选择。
+    rank = 1 + ((gaps < 0) | ((gaps == 0) & (seats < player))).sum(axis=1)
+    lead = np.where(gaps >= 0, gaps, np.inf).min(axis=1)
+    deficit = np.where(gaps <= 0, gaps, -np.inf).max(axis=1)
+    margins = np.column_stack((gaps, np.where(np.isfinite(lead), lead, 0),
+                               np.where(np.isfinite(deficit), deficit, 0)))
+    return np.column_stack((
+        phase[:, None] == np.arange(9),
+        (dealer[:, None] - player) % 4 == np.arange(4),
+        honba.clip(max=10), sticks.clip(max=10), np.full(len(tables), player / 3), own / 10000,
+        margins, rank[:, None] == np.arange(1, 4), margins * (phase[:, None] / 8),
+    ))
+
+
 class OutcomeValue:
     """按期望最终顺位或当局点数评估同一批结算分支。"""
 
@@ -42,6 +66,7 @@ class OutcomeValue:
             raise ValueError("目标必须为 rank 或 points")
         self.model, self.objective, self.player = model, objective, player
         self._cache: dict[tuple[Table, Settlement], float] = {}
+        self._following: dict[Table, float] = {}
 
     def many(self, table: Table, results: list[Settlement]) -> list[float]:
         if self.objective == "points":
@@ -54,19 +79,23 @@ class OutcomeValue:
             following, final = result.advance(table)
             if following is None:
                 self._cache[key] = 2.5 - ranks(final)[self.player]
+            elif following in self._following:
+                self._cache[key] = self._following[following]
             else:
-                new[key] = rank_features(following, self.player)
+                new.setdefault(following, []).append(key)
         if new:
-            predictions = self.model.predict(list(new.values())) @ RANK_UTILITY
-            self._cache.update(zip(new, map(float, predictions), strict=True))
+            tables = list(new)
+            rows = (_rank_feature_batch(tables, self.player) if len(tables) >= 32 else
+                    [rank_features(following, self.player) for following in tables])
+            predictions = self.model.predict(rows) @ RANK_UTILITY
+            for following, estimate in zip(tables, predictions, strict=True):
+                value = float(estimate)
+                self._following[following] = value
+                self._cache.update(dict.fromkeys(new[following], value))
         return [self._cache[table, result] for result in results]
 
     def current(self, table: Table) -> float:
-        """评估当前场况进入后续半庄的期望效用。
-
-        原生动作没有立即结算分支时，在线动作评估仍调用这个值作为全局场况
-        基线，再叠加动作后的局中价值。
-        """
+        """以场况直接估计顺位效用，点数目标使用实际点数。"""
         if self.objective == "points":
-            return float(table.scores[self.player] / 1000)
+            return float(table.scores[self.player])
         return float(self.model.predict([rank_features(table, self.player)])[0] @ RANK_UTILITY)

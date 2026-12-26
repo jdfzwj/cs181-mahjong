@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
-from riichienv import Action, ActionType
+from riichienv import Action, ActionType, Meld, MeldType
 
 from simulator import Discard, Position
+from simulator.position import Group
 from simulator.rules.tiles import Tile, counts_of, next_dora
 from simulator.rules.shanten import shanten_with_melds
 
@@ -110,6 +113,39 @@ def call_discards(choice: Action, hand: list[Tile]) -> list[Tile]:
         if kind > max(consumed) and kind % 9 > 2:
             forbidden.add(kind - 3)
     return [tile for tile in hand if tile.kind not in forbidden]
+
+
+def after_call(position: Position, choice: Action) -> Position:
+    """吃碰成立后的本家可见状态。接下来只有弃牌，且须遵守食替限制。"""
+    player, source = position.player, position.pending_actor
+    if source is None or position.pending_tile is None:
+        raise ValueError("吃碰动作缺少公开的来源座位或牌张")
+    meld_type = MeldType.Chi if choice.action_type == ActionType.CHI else MeldType.Pon
+    called = position.pending_tile
+    name = action_name(choice)
+    hand = post_action_hand(position, choice)
+    players = position.players.copy()
+    hero = players[player]
+    consumed = hero.hand.copy()
+    for tile in hand:
+        consumed.remove(tile)
+    tiles = [called, *consumed]
+    meld = Meld(meld_type, [tile.uid for tile in tiles], True, from_who=source,
+                called_tile=called.uid)
+    players[player] = replace(hero, hand=hand, melds=[*hero.melds, Group(name, tiles, meld)])
+    if players[source].river:
+        other = players[source]
+        players[source] = replace(other, river=[*other.river[:-1], replace(other.river[-1], called=True)])
+    history, scores, sticks = position.history, position.scores, position.sticks
+    if players[source].riichi and not history.accepted & (1 << source):
+        history = history.advance([{"type": "reach_accepted", "actor": source}])
+        scores = scores.copy()
+        scores[source] -= 1000
+        sticks += 1
+    history = history.advance([{"type": name, "actor": player}])
+    return replace(position, players=players, scores=scores, sticks=sticks, history=history,
+                   actions=[Discard(tile.uid) for tile in call_discards(choice, hand)],
+                   draw=None, pending_tile=None, pending_actor=None)
 
 
 def post_action_shape(position: Position, choice: Discard | Action, *,
