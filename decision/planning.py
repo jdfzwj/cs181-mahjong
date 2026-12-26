@@ -71,6 +71,8 @@ EVENT_ROLES = tuple(
     for name in EVENTS[1:-1]
 )
 TERMINAL_ACTIONS = (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI)
+POINT_WEIGHT_INITIAL = 2e-6
+POINT_WEIGHT_DECAY = 0.75
 
 
 class _Search:
@@ -148,11 +150,11 @@ class _Search:
         roles = self.model.roles.predict(features).reshape(len(rows), len(categories), len(ROLES))
         return list(zip(chances, roles, strict=True))
 
-    def _learned_scores_for(self, pos, actions, leaves, forecasts, risks, tiles, outcomes):
-        """使用一个结算效用目标计算所有候选动作的期望值。"""
+    def _learned_inputs(self, pos, actions, forecasts, risks, tiles):
+        """构造一次机会节点的共享分支，避免顺位和点数目标重复建树。"""
         immediate, terminal = [], []
         relative_seats = [(pos.player + offset) % 4 for offset in (1, 2, 3)]
-        for i, (action, forecast, leaf) in enumerate(zip(actions, forecasts, leaves, strict=True)):
+        for i, (action, forecast) in enumerate(zip(actions, forecasts, strict=True)):
             probabilities, roles = forecast
             now = []
             if risks is not None:
@@ -180,30 +182,40 @@ class _Search:
                     later.extend((weight * p / total, (Result(kind, mask, payer, declare), None))
                                  for p, mask, payer in entries)
                 else:
-                    fallback += weight * leaf
+                    fallback += weight
             if probabilities[-1]:
                 later.append((probabilities[-1], (Result("abort", declare=declare), None)))
             terminal.append((later, fallback))
 
         requests = [result for group in immediate for _, result in group]
         requests.extend(result for rows, _ in terminal for _, result in rows)
-        values = outcomes.values(pos, Table.from_position(pos), _accepted(pos), requests)
+        return immediate, terminal, requests
+
+    @staticmethod
+    def _assemble_scores(immediate, terminal, forecasts, leaves, values):
         estimates = []
-        for now, (later, fallback), (probabilities, _) in zip(immediate, terminal, forecasts, strict=True):
+        for index, (now, (later, fallback), (probabilities, _)) in enumerate(
+                zip(immediate, terminal, forecasts, strict=True)):
             scores = {name: float(p) for name, p in zip(EVENTS[1:], probabilities[1:], strict=True)}
             estimates.append((sum(p * values[result] for p, result in now),
                               float(probabilities[0]),
-                              float(fallback + sum(p * values[result] for p, result in later)), scores))
+                              float(fallback * leaves[index] +
+                                    sum(p * values[result] for p, result in later)), scores))
         return estimates
 
     def learned_scores(self, pos, actions, leaves, forecasts, risks=None, tiles=None, point_leaves=None):
         """收集整组候选的结算请求，再计算顺位和点数期望效用。"""
-        rank = self._learned_scores_for(pos, actions, leaves, forecasts, risks, tiles, self.outcomes)
+        immediate, terminal, requests = self._learned_inputs(pos, actions, forecasts, risks, tiles)
+        table = Table.from_position(pos)
         if self.outcomes_points is None or point_leaves is None:
-            return rank
-        points = self._learned_scores_for(
-            pos, actions, point_leaves, forecasts, risks, tiles, self.outcomes_points,
+            values = self.outcomes.values(pos, table, _accepted(pos), requests)
+            return self._assemble_scores(immediate, terminal, forecasts, leaves, values)
+        rank_values, point_values = self.outcomes.values_multi(
+            pos, table, _accepted(pos), requests,
+            (self.outcomes.evaluate, self.evaluate_points),
         )
+        rank = self._assemble_scores(immediate, terminal, forecasts, leaves, rank_values)
+        points = self._assemble_scores(immediate, terminal, forecasts, point_leaves, point_values)
         return list(zip(rank, points, strict=True))
 
     def _ron_matrix(self, pos: Position, table: Table, accepted: int, declare: bool) -> list:
@@ -328,7 +340,7 @@ class PlanningDiscard(DiscardPolicy):
     def _point_weight(self, game: Position) -> float:
         if self.objective != "rank":
             return 0.0
-        return 2e-6 * 0.75 ** min(game.kyoku, 8)
+        return POINT_WEIGHT_INITIAL * POINT_WEIGHT_DECAY ** min(game.kyoku, 8)
 
     def _combined_value(self, game: Position, rank: float, points: float | None) -> float:
         return float(rank if points is None else rank + self._point_weight(game) * points)
