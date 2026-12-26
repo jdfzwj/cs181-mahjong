@@ -15,6 +15,8 @@
 
 所有半庄均纳入统计，包括未触发接管的场次。同一种子和席位核对截至第一次接管的公开历史，包含宣言牌。主指标为平均最终顺位，并报告 ECHO 相对三个对照的配对顺位差。95% 区间按种子重抽样，同一种子的四席一起抽取。辅报四位率、平均终局点数、整场与接管小局的和牌率和放铳率、动作类型分布及本家决策延迟 P50/P95。接管分组使用本家首次收到行动请求时的局面。该局提前结束时只计入总体统计。Mortal 的延迟包含会话和批推理等待。
 
+当前源码的 ECHO 接收完整 `Position.actions`，对弃牌、追立、吃、碰、杠、和牌、流局和跳过统一比较。当前主线固定为 D1，顺位效用叠加按局次衰减的小局得点项。历史表中仍保留旧版策略和 D2 结果，不能直接当作当前 v5 特征权重的实战结果。
+
 ## 三家 Mortal 对照结果
 
 沿用混合桌的 24 个种子（`181912001–181912024`）、席位和权重，本家从对手打出宣言牌后开始接管。每组 96 场，共 384 场半庄。四家 Mortal 对照逐种子核对四席顺位，每个种子都恰好得到一次一至四位。
@@ -172,6 +174,8 @@ ECHO 使用一层前瞻，以期望最终顺位为目标。概率节点先处理
 
 在 WSL 抽取完整半庄分区并训练。调参集用于模型选择，留出集用于预测质量报告。
 
+源码已经支持 v5 特征和模型格式。仓库中已有的 `data/full-action/*/planning.json.gz` 是之前的 v4 权重，仍可兼容加载，但不包含新增的 ECHO 门清和防守储备特征。重新执行抽取与训练后生成的 v5 权重才会使用这些特征。
+
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1
 .venv/bin/python -m training.extract --parquet data/houou-6k --output data/full-action/features --workers 20 --batch 32
@@ -185,6 +189,15 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THRE
 使用 `training.calibrate` 可单独复跑危险度校准，输入和基础权重同上，输出到 `data/full-action/calibrated`。基础模型、残差模型与校准模型各自的离线指标保存在对应目录的 `metrics.json`。
 
 使用 `training.refit_threat` 可对已有权重包单独重训逐家荣和模型。传入 `--input` 特征目录、`--checkpoint` 加宽叶子权重和 `--output` 候选权重目录即可复跑。上文风险模型实验使用宣言触发改动前抽取的特征。
+
+事件模型的可疑差异可以单独检查，不会重训其他任务。`training.event_study` 会报告总体及逐事件 Log Loss、Brier、低概率真事件尾部损失和校准分箱。传入 `--refit-event` 时只从已有分片重训事件 Logistic 与提升树，并在调参分区选择温度缩放或混合方案，留出分区只用于最终报告。
+
+```bash
+.venv/bin/python -m training.event_study \
+  --input data/full-action/features \
+  --checkpoint data/full-action/model/planning.json.gz \
+  --output data/full-action/event-study --refit-event
+```
 
 复跑加宽叶子模型时，沿用同一特征目录并使用残差叶子作为基线。
 
