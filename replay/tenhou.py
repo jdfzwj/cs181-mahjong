@@ -1,8 +1,8 @@
-"""按天凤规则回放一场 MJAI 牌谱，逐次配对行动前的局面与实际弃牌。
+"""按天凤规则回放 MJAI 牌谱，配对行动前的局面和实际选择。
 
 read_mjai 在立直宣言前截取本家观测，把宣言和随后的弃牌合成一个动作。
 若实际弃牌无法匹配合法动作，该小局的全部样本都会丢弃。
-函数返回 Decision 列表和失败小局数，由调用方筛选立直后的选择。
+全动作回放也保留鸣牌、和牌及可确认的跳过和中途流局选择。
 """
 
 from __future__ import annotations
@@ -221,9 +221,16 @@ def replay_actions_before_events[T](
                 collect_choice(env.get_observation(win["actor"]), win, j)
             break
         if kind == "ryukyoku" and event.get("actor") is None:
-            if str(event.get("reason", "")).lower() in ("kyushukyuhai", "kyushu_kyuhai"):
+            reason = str(event.get("reason") or "").lower()
+            if reason in ("kyushukyuhai", "kyushu_kyuhai"):
                 actor = env.current_player
                 collect_choice(env.get_observation(actor), {**event, "actor": actor}, index)
+            elif not reason and events[index - 1]["type"] == "tsumo":
+                # 缺少流局原因的牌谱仍保留摸牌后直接结束的九种九牌。
+                actor = events[index - 1]["actor"]
+                obs = env.get_observation(actor)
+                if any(action.action_type == ActionType.KYUSHU_KYUHAI for action in obs.legal_actions()):
+                    collect_choice(obs, {**event, "actor": actor}, index)
             break
         if kind in action_events:
             actor = event.get("actor")
