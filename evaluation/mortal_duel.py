@@ -114,7 +114,7 @@ def main() -> None:
         bootstrap = np.random.default_rng(181).choice(delta, size=(4000, len(delta))).mean(axis=1)
         ci = np.quantile(bootstrap, [0.025, 0.975]).tolist()
     report = {
-        "protocol": "四家 Mortal S42 开局。首名对手宣言立直时接管，从宣言牌开始生效，逐局重置。每种子四席轮换。",
+        "protocol": "四家 Mortal S42 开局。首名对手打出立直宣言牌后接管，逐局重置。每种子四席轮换。",
         "control_mean_rank": 2.5, "control_fourth_rate": 0.25, "seed_blocks": len(delta),
         "rank_change": float(delta.mean()), "bootstrap_95_ci": ci,
         "takeover": {"hands": sum(r["takeover_hands"] for r in rows), "decisions": len(times),

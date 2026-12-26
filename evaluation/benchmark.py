@@ -1,6 +1,6 @@
 """让受测策略与指定的三名对手打一个半庄，返回该场的成绩和决策耗时。
 
-play_match 只计时受测策略的 react 调用。对手宣言立直时记录接管小局，
+play_match 只计时受测策略的 react 调用。对手打出立直宣言牌时记录接管小局，
 首次收到本家行动请求时补充局势分组，后续本家行动计入决策次数。
 """
 
@@ -27,8 +27,8 @@ class TimedPolicy:
         self.action_types: Counter[str] = Counter()
         self._current = None
 
-    def on_riichi_declared(self, actor: int) -> None:
-        callback = getattr(self.agent, "on_riichi_declared", None)
+    def on_riichi_discarded(self, actor: int) -> None:
+        callback = getattr(self.agent, "on_riichi_discarded", None)
         if callback is not None:
             callback(actor)
             if self._current is None and getattr(self.agent, "active", False):

@@ -1,4 +1,4 @@
-"""在目标小局内接管本家和指定对手，并保持 Mortal 会话同步。"""
+"""在目标小局内接管本家，并保持 Mortal 会话同步。"""
 
 from time import perf_counter_ns
 
@@ -7,7 +7,7 @@ from simulator import Choice, Discard, Match, Policy, Position
 
 
 class TakeoverSeat(MortalSeat):
-    """记录本家接管点。Mortal 对照同样触发对手切换。"""
+    """记录本家接管点。Mortal 对照使用相同窗口统计成绩。"""
 
     def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None, *, seat: int):
         super().__init__(match, teacher)
@@ -19,14 +19,18 @@ class TakeoverSeat(MortalSeat):
         self.triggered = 0
         self.first_prefix = None
 
-    def on_riichi_declared(self, actor: int) -> None:
-        """对手发出 reach 后、打出宣言牌前，切换本家与混合桌对手。"""
+    def on_riichi_discarded(self, actor: int) -> None:
+        """对手打出宣言牌后，切换本家策略。"""
         if self.active or actor == self.seat:
             return
         self.triggered += 1
         self.active = True
         if self.first_prefix is None:
-            self.first_prefix = self.match.public_trace()
+            prefix = self.match.public_trace()
+            # 无人可以响应时，引擎可能已经记录了立直成立及下一家的摸牌。
+            while prefix[-1]["type"] != "dahai":
+                prefix.pop()
+            self.first_prefix = prefix
 
     def react(self, position: Position) -> Choice:
         seat = position.player
@@ -58,31 +62,3 @@ class TakeoverSeat(MortalSeat):
         callback = getattr(self.agent, "on_hand_end", None)
         if callback:
             callback(seat, score)
-
-
-class SwitchingOpponent(MortalSeat):
-    """本家接管后改用指定对手策略，同时持续同步本席的 Mortal 会话。"""
-
-    def __init__(self, match, teacher, hero, agent):
-        super().__init__(match, teacher)
-        self.hero, self.agent = hero, agent
-        self.using_mortal = True
-
-    def react(self, position):
-        self.using_mortal = not self.hero.active
-        if self.using_mortal:
-            return super().react(position)
-        seat = position.player
-        self.teacher.observe(self.match.observations[seat], act=False)
-        action = self.agent.react(position)
-        if action not in position.actions:
-            raise ValueError("对手策略返回了不在 Position.actions 中的动作")
-        if isinstance(action, Discard) and action.riichi:
-            self.teacher.declare(seat, act=False)
-        return action
-
-    def choose_riichi_discard(self, position: Position, planned: Discard) -> Choice:
-        # react 已把立直宣言送进该席的 Mortal 会话。下一次实际出牌由切换后的策略决定。
-        if self.using_mortal and self.hero.active and len(position.actions) > 1:
-            return self.agent.react(position)
-        return planned

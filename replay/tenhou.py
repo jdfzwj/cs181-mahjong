@@ -208,7 +208,6 @@ def replay_actions_before_events[T](
     for index, event in enumerate(events):
         kind = event["type"]
         if kind == "reach":
-            active_seats.update(seat for seat in range(4) if seat != event["actor"])
             pending = event
             continue
         if kind == "hora":
@@ -235,15 +234,17 @@ def replay_actions_before_events[T](
             actor = event.get("actor")
             if actor is not None:
                 collect_choice(env.get_observation(actor), event, index)
-        if pending:
-            if kind == "dahai" and pending.get("actor") == event.get("actor"):
-                env.apply_event(pending)
-                history = history.advance((pending,))
-                pending = None
-            elif kind != "dahai":
+        declaration = pending is not None
+        if declaration:
+            if kind != "dahai" or pending["actor"] != event.get("actor"):
                 raise ParseError("立直和宣言牌座位不符")
+            env.apply_event(pending)
+            history = history.advance((pending,))
+            pending = None
         env.apply_event(event)
         history = history.advance((event,))
+        if declaration:
+            active_seats.update(seat for seat in range(4) if seat != event["actor"])
         if kind == "ryukyoku":
             break
         if kind not in ("dahai", "ankan", "kakan") or not env.active_players:
