@@ -4,13 +4,14 @@ from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
-from riichienv import Action, ActionType, calculate_shanten
+from riichienv import Action, ActionType
 
 from simulator import Choice, Discard
 from simulator.rules.scoring import score_win, waits
 from simulator.rules.tiles import Tile, next_dora
 from simulator.settlement import Table
 
+from .actions import post_action_hand, post_action_shape
 from .predictors import Predictor
 from .state import TurnView
 from .threat import ThreatFeatures
@@ -59,22 +60,12 @@ class LeafFeatures:
             self.stock[k] = (safe, not safe and not suji and self.visible[k] <= 2, suji)
 
     def _native_candidate(self, action: Action):
-        hand = list(self.hero.hand)
-        removed = list(action.consume_tiles)
-        if action.action_type in (ActionType.ANKAN, ActionType.KAKAN) and action.tile is not None:
-            removed.append(action.tile)
-        for uid in removed:
-            tile = next((tile for tile in hand if tile.uid == uid), None)
-            if tile is not None:
-                hand.remove(tile)
-        if action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
-            if self.pos.pending_tile is not None:
-                hand.append(self.pos.pending_tile)
+        hand = post_action_hand(self.pos, action)
         proxy = (self.pos.pending_tile or (Tile(hand[0].uid) if hand else Tile(0)))
-        distance = calculate_shanten([tile.uid for tile in hand])
+        distance, ukeire, accepted, _ = post_action_shape(self.pos, action)
         return type("ActionCandidate", (), {
             "tile": proxy, "hand": hand, "distance": distance,
-            "ukeire": 0, "accept": [],
+            "ukeire": ukeire * 20, "accept": [1] * round(accepted * 10),
         })()
 
     def hand_value(self, action: Choice) -> HandValue:
@@ -123,10 +114,25 @@ class LeafFeatures:
         dora += sum(self.doras[t.kind] + t.aka for m in hero.melds for t in m.tiles)
         yakuhai = sum(kinds.count(k) >= 2 for k in self.yakuhai)
         yakuhai += sum(all(t.kind in self.yakuhai for t in m.tiles) for m in hero.melds)
+        if isinstance(action, Action):
+            new_meld = set()
+            if action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
+                new_meld.update(action.consume_tiles)
+                if self.pos.pending_tile is not None:
+                    new_meld.add(self.pos.pending_tile.uid)
+            elif action.action_type == ActionType.ANKAN:
+                new_meld.update(action.consume_tiles)
+                if action.tile is not None:
+                    new_meld.add(action.tile)
+            elif action.action_type == ActionType.KAKAN and action.tile is not None:
+                new_meld.add(action.tile)
+            dora += sum(self.doras[Tile(uid).kind] + Tile(uid).aka for uid in new_meld)
+            if (action.action_type != ActionType.KAKAN and new_meld
+                    and all(Tile(uid).kind in self.yakuhai for uid in new_meld)):
+                yakuhai += 1
         declare = isinstance(action, Discard) and action.riichi
         opened = (not isinstance(action, Discard)
-                  and action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN,
-                                             ActionType.ANKAN, ActionType.KAKAN, ActionType.KITA))
+                  and action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN))
         return (
             self.live, len(hero.river), declare, sum(m.native.opened for m in hero.melds) + opened,
             len(self.riichis), pos.dealer in self.riichis,

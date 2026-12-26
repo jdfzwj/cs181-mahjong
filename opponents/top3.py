@@ -18,6 +18,50 @@ PRIOR_COLUMNS = (437, 438, 439, 440)
 LAYER_WIDTH = 768
 
 
+class ReLUActionModel:
+    """两层 ReLU 全动作候选评分器，推理只依赖 NumPy。"""
+
+    def __init__(self, layers, center, scale):
+        self.layers = layers
+        self.center = np.asarray(center, dtype=np.float32)
+        self.scale = np.asarray(scale, dtype=np.float32)
+
+    @classmethod
+    def load(cls, record: dict) -> "ReLUActionModel":
+        if record.get("version") != 2 or record.get("objective") != "grouped-choice-softmax":
+            raise ValueError("Top3 全动作权重版本或目标函数不匹配")
+        layers = tuple((np.asarray(layer["weight"], dtype=np.float32),
+                        np.asarray(layer["bias"], dtype=np.float32))
+                       for layer in record["layers"])
+        width = int(record.get("width", 768))
+        if len(layers) != 3 or layers[0][0].shape[1] != len(TOP3_ACTION_COLUMNS):
+            raise ValueError("Top3 全动作 ReLU 权重结构不符")
+        shapes = ((width, len(TOP3_ACTION_COLUMNS)), (width, width), (1, width))
+        for (weights, bias), shape in zip(layers, shapes, strict=True):
+            if weights.shape != shape or bias.shape != (shape[0],):
+                raise ValueError("Top3 全动作网络层尺寸不符")
+            if not np.isfinite(weights).all() or not np.isfinite(bias).all():
+                raise ValueError("Top3 全动作权重含非有限值")
+        center, scale = np.asarray(record["center"], dtype=np.float32), np.asarray(record["scale"], dtype=np.float32)
+        if center.shape != (len(TOP3_ACTION_COLUMNS),) or scale.shape != center.shape or np.any(scale <= 0):
+            raise ValueError("Top3 全动作标准化参数不符")
+        return cls(layers, center, scale)
+
+    def scores(self, rows: np.ndarray) -> np.ndarray:
+        hidden = (np.asarray(rows, dtype=np.float32) - self.center) / self.scale
+        for weights, bias in self.layers[:-1]:
+            hidden = np.maximum(hidden @ weights.T + bias, 0.)
+        logits = hidden @ self.layers[-1][0].T + self.layers[-1][1]
+        return logits[:, 0].astype(np.float64)
+
+    def predict(self, rows: np.ndarray) -> np.ndarray:
+        scores = self.scores(rows)
+        scores -= scores.max()
+        probability = np.exp(np.clip(scores, -60, 0))
+        probability /= probability.sum()
+        return np.column_stack((1 - probability, probability))
+
+
 def _one_hot(index: int, size: int) -> list[int]:
     row = [0] * size
     row[index] = 1
@@ -111,7 +155,9 @@ class Top3(DiscardPolicy):
                 record = json.load(stream)
             if tuple(record.get("features", ())) != TOP3_ACTION_COLUMNS:
                 raise ValueError("Top3 全动作权重的特征版本不匹配")
-            action_model = load_predictor(record["model"], record["columns"], 2)
+            action_model = (ReLUActionModel.load(record)
+                            if record.get("kind") == "relu"
+                            else load_predictor(record["model"], record["columns"], 2))
         return cls(layers, arrays["prior.weight"][0], action_model)
 
     def scores(self, rows: np.ndarray) -> np.ndarray:
@@ -128,10 +174,6 @@ class Top3(DiscardPolicy):
         return view.actions[int(self.scores(features(view)).argmax())]
 
     def choose_all(self, game, native, discards):
-        terminal = next((action for action in native
-                         if str(action.action_type).split(".")[-1] in ("RON", "TSUMO")), None)
-        if terminal is not None:
-            return terminal
         if self.action_model is not None and (native or discards):
             choices = [*native, *discards]
             rows = top3_action_features(game, choices)
@@ -153,5 +195,6 @@ class Top3(DiscardPolicy):
             scores = self.scores(features(view))
             candidates.extend((float(score), 1, action) for score, action in zip(scores, view.actions, strict=True))
         if native:
-            candidates.extend((native_action_score(game, action), 0, action) for action in native)
+            candidates.extend((100. if str(action.action_type).split(".")[-1] in ("RON", "TSUMO")
+                               else native_action_score(game, action), 0, action) for action in native)
         return max(candidates, key=lambda item: (item[0], item[1], repr(item[2])))[2] if candidates else None

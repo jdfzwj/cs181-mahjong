@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from riichienv import Action, ActionType, calculate_shanten
+from riichienv import Action, ActionType
 
 from simulator import Choice, Discard, Position
+from simulator.rules.shanten import shanten_with_melds
 
+from .actions import native_action_score
 from .state import TurnView
 
 
@@ -22,9 +24,6 @@ class DiscardPolicy(ABC):
         combined = self.choose_all(game, native, game.discards)
         if combined is not None:
             return combined
-        for action in native:
-            if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
-                return action
         if native:
             choice = self.choose_native(game, native)
             if choice is not None:
@@ -39,24 +38,30 @@ class DiscardPolicy(ABC):
         return None
 
     def choose_native(self, game: Position, actions: list[Action]) -> Action | None:
-        """选择非弃牌动作。子类可覆盖此方法实现自己的动作模型。"""
+        """为未覆盖完整动作入口的弃牌策略提供独立原生动作启发式。"""
+        wins = [action for action in actions
+                if action.action_type in (ActionType.RON, ActionType.TSUMO)]
+        if wins:
+            return max(wins, key=lambda action: native_action_score(game, action))
         if (kan := _kan_action(game, actions)) is not None:
             return kan
         return _answer(game, actions)
 
 
 def _answer(game: Position, actions: list[Action]) -> Action | None:
-    hand = [t.uid for t in game.players[game.player].hand]
+    hero = game.players[game.player]
+    hand = [t.uid for t in hero.hand]
     best = next((a for a in actions if a.action_type == ActionType.PASS), None)
     if best is None:
         return None
-    distance = calculate_shanten(hand)
+    distance = shanten_with_melds(hand, len(hero.melds))
     for action in actions:
         if action.action_type not in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN):
             continue
-        after = calculate_shanten([t for t in hand if t not in action.consume_tiles])
-        if after < distance or (after == distance and action.action_type == ActionType.DAIMINKAN):
-            best, distance = action, after
+        after = [t for t in hand if t not in action.consume_tiles]
+        after_distance = shanten_with_melds(after, len(hero.melds) + 1)
+        if after_distance < distance or (after_distance == distance and action.action_type == ActionType.DAIMINKAN):
+            best, distance = action, after_distance
     return best
 
 
@@ -65,14 +70,19 @@ def _kan_action(game: Position, actions: list[Action]) -> Action | None:
     if who.riichi:
         return None
     hand = [t.uid for t in who.hand]
-    base = calculate_shanten(hand)
+    base = shanten_with_melds(hand, len(who.melds))
     for action in actions:
         if action.action_type == ActionType.ANKAN:
-            removed = action.consume_tiles
+            removed = {*action.consume_tiles}
+            if action.tile is not None:
+                removed.add(action.tile)
+            fixed = len(who.melds) + 1
         elif action.action_type == ActionType.KAKAN:
-            removed = [action.tile]
+            removed = {action.tile}
+            fixed = len(who.melds)
         else:
             continue
-        if calculate_shanten([t for t in hand if t not in removed]) <= base:
+        after = [t for t in hand if t not in removed]
+        if shanten_with_melds(after, fixed) <= base:
             return action
     return None

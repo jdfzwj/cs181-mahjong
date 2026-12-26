@@ -7,6 +7,7 @@ Position.from_observation 只保留本家手牌、公开信息和合法动作。
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 
 from riichienv import Action, ActionType, Meld, Observation, check_riichi_candidates
@@ -96,6 +97,7 @@ class Position:
     draw: int | None = None
     pending_tile: Tile | None = None
     history: PublicHistory = NO_HISTORY
+    pending_actor: int | None = None
 
     @classmethod
     def from_observation(cls, obs: Observation, live_count: int, actions: list[Choice],
@@ -116,12 +118,26 @@ class Position:
                 for m in obs.melds[seat]
             ]
         responding = any(isinstance(a, Action) and a.action_type == ActionType.PASS for a in actions)
+        pending_actor = None
+        pending_tile = None
+        if responding and obs.last_discard is not None:
+            pending_tile = Tile(obs.last_discard)
+        if responding:
+            for event in reversed(obs.events):
+                parsed = event if isinstance(event, dict) else json.loads(event)
+                if parsed["type"] in ("dahai", "kakan", "ankan"):
+                    pending_actor = parsed["actor"]
+                    break
+        if responding and pending_tile is None:
+            ron = next((action for action in actions
+                        if isinstance(action, Action) and action.action_type == ActionType.RON), None)
+            if ron is not None and ron.tile is not None:
+                pending_tile = Tile(ron.tile)
         return cls(
             obs.player_id, hands, obs.scores, obs.oya, 4 * obs.round_wind + obs.kyoku_index,
             obs.honba, obs.riichi_sticks, [Tile(t) for t in obs.dora_indicators],
-            live_count, actions, obs.drawn_tile,
-            Tile(obs.last_discard) if responding and obs.last_discard is not None else None,
-            history,
+            live_count, actions, obs.drawn_tile, pending_tile,
+            history, pending_actor,
         )
 
     @property

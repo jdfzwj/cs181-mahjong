@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import numpy as np
-from riichienv import Action, ActionType, calculate_shanten
+from riichienv import Action, ActionType
 
 from simulator import Discard, Position
 from simulator.rules.tiles import Tile, counts_of, next_dora
+from simulator.rules.shanten import shanten_with_melds
 
 from .state import TurnView
 
@@ -50,7 +51,7 @@ def _action_tiles(choice: Discard | Action) -> tuple[int, list[int], bool]:
     return choice.tile if choice.tile is not None else -1, choice.consume_tiles, False
 
 
-def _post_hand(position: Position, choice: Discard | Action) -> list[Tile]:
+def post_action_hand(position: Position, choice: Discard | Action) -> list[Tile]:
     hand = list(position.players[position.player].hand)
     if isinstance(choice, Discard):
         tile = next(tile for tile in hand if tile.uid == choice.uid)
@@ -63,22 +64,42 @@ def _post_hand(position: Position, choice: Discard | Action) -> list[Tile]:
         tile = next((tile for tile in hand if tile.uid == uid), None)
         if tile is not None:
             hand.remove(tile)
-    if (choice.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
-            and position.pending_tile is not None):
-        hand.append(position.pending_tile)
     return hand
 
 
-def _post_shape(position: Position, choice: Discard | Action) -> tuple[float, float, float, float]:
-    hand = _post_hand(position, choice)
+def post_action_melds(position: Position, choice: Discard | Action) -> int:
+    count = len(position.players[position.player].melds)
+    if isinstance(choice, Action) and choice.action_type in (
+        ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN, ActionType.ANKAN,
+    ):
+        count += 1
+    return count
+
+
+def post_action_shape(position: Position, choice: Discard | Action) -> tuple[float, float, float, float]:
+    hand = post_action_hand(position, choice)
     if len(hand) < 1:
         return 0., 0., 0., 0.
-    distance = calculate_shanten([tile.uid for tile in hand])
-    view = TurnView(position, position.player, [choice] if isinstance(choice, Discard) else [])
     if isinstance(choice, Discard):
+        view = TurnView(position, position.player, [choice])
         candidate = view.describe(choice)
         return float(candidate.distance), candidate.ukeire / 20, sum(n > 0 for n in candidate.accept) / 10, 0.
-    return float(distance), 0., 0., 1.
+    melds = post_action_melds(position, choice)
+    counts = counts_of(hand)
+    distance = shanten_with_melds(counts, melds)
+    remaining = [max(0, 4 - count) for count in position.visible_counts()]
+    ukeire = types = 0
+    for kind, copies in enumerate(remaining):
+        if copies and counts[kind] < 4:
+            trial = counts.copy()
+            trial[kind] += 1
+            if shanten_with_melds(trial, melds) < distance:
+                ukeire += copies
+                types += 1
+    opened = isinstance(choice, Action) and choice.action_type in (
+        ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN,
+    )
+    return float(distance), ukeire / 20, types / 10, float(opened)
 
 
 def features(position: Position, choices: list[Discard | Action] | None = None) -> np.ndarray:
@@ -107,8 +128,8 @@ def features(position: Position, choices: list[Discard | Action] | None = None) 
         consume_counts = [0] * 34
         for uid in consumed:
             consume_counts[_tile_kind(uid)] += 1
-        distance, ukeire, ukeire_types, post_open = _post_shape(position, choice)
-        post_distance, post_ukeire, post_types, _ = _post_shape(position, choice)
+        distance, ukeire, ukeire_types, post_open = post_action_shape(position, choice)
+        post_distance, post_ukeire, post_types = distance, ukeire, ukeire_types
         row = [
             position.live_count / 70, position.kyoku / 8, min(position.honba, 10),
             min(position.sticks, 10), int(position.dealer == position.player),
@@ -143,15 +164,12 @@ def native_action_score(position: Position, action: Action) -> float:
     """
     hero = position.players[position.player]
     hand = [tile.uid for tile in hero.hand]
-    base = float(calculate_shanten(hand))
+    base = float(shanten_with_melds(hand, len(hero.melds)))
     consumed = list(action.consume_tiles)
     if action.action_type in (ActionType.ANKAN, ActionType.KAKAN) and action.tile is not None:
         consumed.append(action.tile)
     after = [uid for uid in hand if uid not in consumed]
-    if (action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
-            and position.pending_tile is not None):
-        after.append(position.pending_tile.uid)
-    distance = float(calculate_shanten(after)) if after else base
+    distance = float(shanten_with_melds(after, post_action_melds(position, action))) if after else base
     action_type = action.action_type
     if action_type == ActionType.PASS:
         return -0.25

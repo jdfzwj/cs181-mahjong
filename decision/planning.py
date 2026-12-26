@@ -17,7 +17,7 @@ from time import perf_counter_ns
 
 import numpy as np
 from riichienv import check_riichi_candidates
-from riichienv import Action, ActionType
+from riichienv import Action, ActionType, Conditions, HandEvaluator
 
 from riichienv.convert import tid_to_mjai
 
@@ -132,7 +132,6 @@ class _Search:
         self.deadline = None if config.budget_ms is None else perf_counter_ns() + int(config.budget_ms * 1e6)
         self.nodes = self.pruned = 0
         self.iterating = False
-        self._event_scores = {}
         self._predictions = {}
         self._ron_scores: dict[tuple[Table, int, bool], list] = {}
         self._safe_scores: dict[tuple, tuple[float, float, dict[str, float]]] = {}
@@ -164,6 +163,16 @@ class _Search:
             if leaf is not None:
                 x = LeafFeatures(view).matrix(view.actions, ready)
                 values = leaf.values(x, self.objective, table.scores[self.player])
+                if self.objective in ("rank", "points"):
+                    deltas = leaf.points.predict(x)
+                    global_values = []
+                    for delta in deltas:
+                        scores = list(table.scores)
+                        scores[self.player] += round(float(delta) * 1000)
+                        projected = replace(table, scores=tuple(scores))
+                        global_value = self.evaluate.current(projected)
+                        global_values.append(global_value * 1000 if self.objective == "points" else global_value)
+                    values = 0.8 * values + 0.2 * np.asarray(global_values)
                 if expand:
                     events = leaf.event.predict(x)
             self._predictions[view] = ready, dict(zip(view.actions, zip(risk, values, events, strict=True), strict=True))
@@ -199,7 +208,7 @@ class _Search:
             return self._ron_scores[key]
         seats = [(self.player + offset) % 4 for offset in range(1, 4)]
         amount_model = self.model.payment
-        options = {seat: (amount_model.distribution(pos, seat)
+        options = {seat: (amount_model.distribution(pos, seat, self.player, "ron")
                           if amount_model is not None else
                           self.model.events.ron_amounts(seat == pos.dealer, pos.players[seat].riichi,
                                                        len(pos.indicators)))
@@ -241,29 +250,20 @@ class _Search:
         self._safe_scores[cache_key] = result
         return result
 
-    def _transition(self, table, accepted, key, probabilities):
-        # 分类器给出互斥事件的总概率。条件支付模板再区分谁和、谁付、是否连庄。
-        if key not in self._event_scores:
-            samples, outcomes = [], []
-            for event in EVENTS[1:]:
-                for weight, payment in self.model.events.conditional(key, event, self.config.payment_samples):
-                    label = event
-                    if event == "hero_win":
-                        label = "hero_tsumo" if payment.payer < 0 else "hero_ron"
-                    samples.append((event, label, weight))
-                    outcomes.append(payment.apply(table, self.player, accepted, False))
-            self._event_scores[key] = list(zip(samples, self.evaluate.many(table, outcomes), strict=True))
-        prob = dict(zip(EVENTS, map(float, probabilities), strict=True))
-        branches = Counter()
-        total = 0.
-        for (event, label, weight), value in self._event_scores[key]:
-            p = weight * prob[event]
-            total += p * value
-            branches[label] += p
-        norm = prob["continue"] + branches.total()
-        if norm <= 0:
-            raise RuntimeError("没有可用的条件结算")
-        return prob["continue"] / norm, total / norm, {k: v / norm for k, v in branches.items()}
+    @staticmethod
+    def _transition(probabilities, leaf_value):
+        """用学习到的互斥事件分布拆分继续搜索和局末叶子估值。"""
+        values = np.asarray(probabilities, dtype=np.float64)
+        values = np.clip(values, 0, None)
+        total = values.sum()
+        if total <= 0 or len(values) != len(EVENTS):
+            raise RuntimeError("事件模型输出不是有效概率分布")
+        values /= total
+        continuing = float(values[0])
+        terminal = 1.0 - continuing
+        branches = {name: float(probability) for name, probability in zip(EVENTS[1:], values[1:])
+                    if probability > 0}
+        return continuing, terminal * float(leaf_value), branches
 
     def assess(self, view: TurnView, table: Table, accepted: int, action: Discard, risk: tuple,
                immediate: list, depth: int, incumbent: float, leaf_value, probabilities) -> ActionEstimate:
@@ -285,8 +285,8 @@ class _Search:
         key = context(pos, candidate, action.riichi)
         short = depth > 1 and not action.riichi and pos.live_count > 0
         draws = _draws(pos, candidate, self.config.draw_samples) if short else []
-        if draws and probabilities is not None:
-            continuing, safe_value, events = self._transition(table, accepted, key, probabilities)
+        if draws and probabilities is not None and leaf_value is not None:
+            continuing, safe_value, events = self._transition(probabilities, leaf_value)
         elif not draws and leaf_value is not None:
             # 追立后不再有主动弃牌。标签以弃牌前为基准，已经包含立直棒。
             continuing, safe_value, events = 0., float(leaf_value), {"safe_leaf": 1.}
@@ -328,12 +328,15 @@ class PlanningDiscard(DiscardPolicy):
     def plan(self, view: TurnView, *, explain: bool = False) -> Plan:
         return _Search(self.model, self.config, self.objective, view.player, explain).run(view)
 
-    def _native_value(self, game: Position, action: Action) -> float:
-        if action.action_type in (ActionType.RON, ActionType.TSUMO):
-            return 1.5
+    def _native_value(self, game: Position, action: Action,
+                      action_probability: float | None = None) -> float:
+        if action.action_type in (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI):
+            value = self._terminal_value(game, action)
+            return value / 1000 if self.objective == "points" else value
         score = native_action_score(game, action)
-        global_value = OutcomeValue(self.model.rank, self.objective, game.player).current(
-            Table.from_position(game))
+        table = Table.from_position(game)
+        evaluator = OutcomeValue(self.model.rank, self.objective, game.player)
+        global_value = evaluator.current(table)
         if self.model.leaf is not None:
             view = TurnView.from_position(game)
             leaf = LeafFeatures(view)
@@ -345,28 +348,124 @@ class PlanningDiscard(DiscardPolicy):
             ready, _ = self.model.threat.estimate(game, [Tile(proxy)])
             chances = tuple(ready[(game.player + offset) % 4] for offset in (1, 2, 3))
             row = np.asarray([[*leaf.row(action), *chances]], dtype=np.float32)
+            point_delta = float(self.model.leaf.points.predict(row)[0]) * 1000
+            projected_scores = list(table.scores)
+            projected_scores[game.player] += round(point_delta)
+            projected = replace(table, scores=tuple(projected_scores))
+            global_value = evaluator.current(projected)
             leaf_value = float(self.model.leaf.values(
-                row, self.objective, Table.from_position(game).scores[game.player])[0])
+                row, self.objective, table.scores[game.player])[0])
             if self.objective == "points":
                 leaf_value /= 1000
             score = 0.8 * leaf_value + 0.2 * global_value
         else:
-            score = global_value
-        if self.model.action is not None:
-            probability = float(self.model.action.predict(action_features(game, [action]))[0, 1])
-            score += 0.12 * (np.log(np.clip(probability, 1e-5, 1.0)) + 2.0)
-        return float(np.clip(np.tanh(score), -1.5, 1.5))
+            score = global_value / 1000 if self.objective == "points" else global_value
+        if action_probability is not None:
+            score += 0.025 * action_probability
+        return float(np.clip(score, -1.5, 1.5) if self.objective == "rank" else score)
+
+    def _terminal_value(self, game: Position, action: Action) -> float:
+        table = Table.from_position(game)
+        evaluate = OutcomeValue(self.model.rank, self.objective, game.player)
+        accepted = sum(1 << ((seat - game.player) % 4)
+                       for seat, who in enumerate(game.players) if who.riichi)
+        if action.action_type == ActionType.KYUSHU_KYUHAI:
+            payment = Payment("abort", -1, True, (0, 0, 0, 0))
+            return evaluate.many(table, [payment.apply(table, game.player, accepted, False)])[0]
+
+        tsumo = action.action_type == ActionType.TSUMO
+        if self.model.payment is not None:
+            payers = [seat for seat in range(4) if seat != game.player] if tsumo else [game.pending_actor]
+            if any(seat is None for seat in payers):
+                raise RuntimeError("荣和动作缺少最后弃牌者")
+            options = [self.model.payment.distribution(game, game.player, seat,
+                                                       "tsumo" if tsumo else "ron")
+                       for seat in payers]
+            outcomes, weights = [], []
+            for combination in product(*options):
+                base = [0] * 4
+                honba = [0] * 4
+                weight = 1.0
+                for (probability, amount), payer in zip(combination, payers, strict=True):
+                    relative = (payer - game.player) % 4
+                    base[0] += amount
+                    base[relative] -= amount
+                    honba[0] += 300
+                    honba[relative] -= 100 if tsumo else 300
+                    weight *= probability
+                payment = Payment("win", 0, game.player == game.dealer, tuple(base), tuple(honba),
+                                  winners=1, payer=-1 if tsumo else (payers[0] - game.player) % 4)
+                outcomes.append(payment.apply(table, game.player, accepted, False))
+                weights.append(weight)
+            total = sum(weights)
+            values = evaluate.many(table, outcomes)
+            return float(sum(weight * value for weight, value in zip(weights, values, strict=True)) / total)
+
+        winner = game.players[game.player]
+        tile = action.tile if action.tile is not None else (
+            game.draw if tsumo else game.pending_tile.uid if game.pending_tile is not None else None
+        )
+        if tile is None:
+            raise RuntimeError("和牌动作缺少和牌张")
+        evaluator = HandEvaluator([item.uid for item in winner.hand] + [tile],
+                                  [meld.native for meld in winner.melds])
+        result = evaluator.calc(
+            tile, [marker.uid for marker in game.indicators],
+            Conditions(tsumo=tsumo, riichi=winner.riichi,
+                       player_wind=(game.player - game.dealer) % 4,
+                       round_wind=game.kyoku // 4),
+        )
+        if not result.is_win:
+            return 1.5
+        payments = {}
+        if tsumo:
+            for payer in range(4):
+                if payer == game.player:
+                    continue
+                points = (result.tsumo_agari_ko if payer != game.dealer
+                          else result.tsumo_agari_oya)
+                if game.player == game.dealer:
+                    points = result.tsumo_agari_ko
+                payments[payer] = points
+        else:
+            payments[game.pending_actor] = result.ron_agari
+        base = [0] * 4
+        honba = [0] * 4
+        for payer, points in payments.items():
+            relative = (payer - game.player) % 4
+            base[0] += points
+            base[relative] -= points
+            honba[0] += 300
+            honba[relative] -= 100 if tsumo else 300
+        payment = Payment("win", 0, game.player == game.dealer, tuple(base), tuple(honba),
+                          winners=1, payer=-1 if tsumo else (game.pending_actor - game.player) % 4)
+        return evaluate.many(table, [payment.apply(table, game.player, accepted, False)])[0]
 
     def choose_all(self, game: Position, native: list[Action],
                    discards: list[Discard]) -> Discard | Action | None:
         self.last_plan = None
         estimates: list[tuple[float, int, Discard | Action]] = []
+        choices = [*discards, *native]
+        action_probabilities = {}
+        if self.model.action is not None and choices:
+            probabilities = np.clip(self.model.action.predict(action_features(game, choices))[:, 1],
+                                    1e-8, 1.0)
+            log_scores = np.log(probabilities)
+            log_scores -= log_scores.max()
+            action_probabilities = dict(zip(choices, map(float, log_scores), strict=True))
         if discards:
             view = TurnView.from_position(game)
             self.last_plan = self.plan(view)
             values = {entry.action: entry.value for entry in self.last_plan.actions}
-            estimates.extend((values[action], 1, action) for action in view.actions)
-        estimates.extend((self._native_value(game, action), 0, action) for action in native)
+            if self.objective == "points":
+                values = {action: value / 1000 for action, value in values.items()}
+            for action in view.actions:
+                value = values[action]
+                if action in action_probabilities:
+                    value += 0.025 * action_probabilities[action]
+                estimates.append((value, 1, action))
+        estimates.extend((self._native_value(game, action, action_probabilities.get(action)), 0, action)
+                         for action in native)
         if not estimates:
             return None
         # 原生动作和弃牌采用同一效用方向。平分时保留弃牌，再按 MJAI 动作顺序稳定选择。

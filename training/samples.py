@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
-from riichienv import ActionType, HandEvaluator
-from riichienv.convert import tid_to_mjai
+from riichienv import Action, ActionType, Conditions, HandEvaluator
+from riichienv.convert import mjai_to_tid, tid_to_mjai
 
 from decision.events import context
-from decision.actions import (ACTION_COLUMNS, TOP3_ACTION_COLUMNS, features as action_features,
-                              labels as action_labels, top3_action_features)
+from decision.actions import TOP3_ACTION_COLUMNS, labels as action_labels, top3_action_features
 from decision.leaf import LeafFeatures
+from decision.payment import payment_features
 from decision.state import TurnView
 from decision.threat import DANGER_FEATURES, SEAT_FEATURES, ThreatFeatures
 from decision.value import RANK_FEATURES, rank_features
@@ -39,7 +39,6 @@ class Samples:
     amounts: list[tuple]
     stats: dict[str, int]
     leaves: list[tuple]
-    actions: np.ndarray
     top3_actions: np.ndarray
 
 
@@ -86,20 +85,7 @@ def _capture(record: RecordedHand, last: dict[int, int], env, game, shown, _, in
     missed = actual.difference(legal_by_tile[drawn.kind, drawn.aka])
     # 非空表示实打立即放铳或同巡多家荣和，这些样本不进入存活条件分布。
     if actual:
-        pay = [(
-            seat == game.dealer,
-            game.players[seat].riichi,
-            amount,
-            len(game.indicators),
-            game.dealer == game.player,
-            game.live_count / 70,
-            game.kyoku / 8,
-            (seat - game.player) % 4 / 3,
-            len(game.players[seat].melds) / 4,
-            game.scores[game.player] / 25000,
-            game.scores[seat] / 25000,
-        ) for seat, amount in record.winner_amounts if seat in actual]
-        return threat, tenpai, None, pay, len(actual), len(missed), None
+        return threat, tenpai, None, [], len(actual), len(missed), None
     outcome = record.payment(game, index)
     key = context(game, view.describe(shown), shown.riichi)
     sample = key, outcome, last[game.player] == index
@@ -112,8 +98,8 @@ def _capture(record: RecordedHand, last: dict[int, int], env, game, shown, _, in
 def samples_from_game(log: GameLog) -> Samples:
     stats = Counter(matches=1)
     leaves = []
-    action_rows = []
     top3_action_rows = []
+    action_group_offset = 0
     threat, tenpai, rank_data, rows, amounts = [], [], [], [], []
     try:
         hands = list(iter_hands(log.events))
@@ -129,14 +115,20 @@ def samples_from_game(log: GameLog) -> Samples:
         for h, (hand, record) in enumerate(zip(hands, settled, strict=True)):
             stats["hands"] += 1
             rank_data.extend((*rank_features(record.start, seat), final[seat] - 1) for seat in range(4))
+            try:
+                (top3_blocks, payment_rows, action_tenpai,
+                 action_leaves, action_events) = _action_rows(
+                    hand, action_group_offset, len(tenpai), record, h, final, h + 1 < len(hands),
+                )
+                top3_action_rows.extend(top3_blocks)
+                amounts.extend(payment_rows)
+                tenpai.extend(action_tenpai)
+                leaves.extend(action_leaves)
+                rows.extend(action_events)
+                action_group_offset += len(hand) + 1
+            except (ParseError, ValueError, KeyError):
+                stats["invalid_action_hands"] += 1
             if not record.deposits:
-                # 全动作训练不依赖立直后的支付标签，仍然保留普通小局动作。
-                try:
-                    action_blocks, top3_blocks = _action_rows(hand)
-                    action_rows.extend(action_blocks)
-                    top3_action_rows.extend(top3_blocks)
-                except (ParseError, ValueError, KeyError):
-                    stats["invalid_action_hands"] += 1
                 continue
             last = {event["actor"]: index for index, event in enumerate(hand) if event["type"] == "dahai"}
             try:
@@ -159,38 +151,119 @@ def samples_from_game(log: GameLog) -> Samples:
                 amounts.extend(pay)
                 stats["observed_ron"] += wins
                 stats["missed_observed_ron"] += missed
-            try:
-                action_blocks, top3_blocks = _action_rows(hand)
-                action_rows.extend(action_blocks)
-                top3_action_rows.extend(top3_blocks)
-            except (ParseError, ValueError, KeyError):
-                stats["invalid_action_hands"] += 1
-    action_matrix = (np.concatenate(action_rows, axis=0)
-                     if action_rows else np.empty((0, len(ACTION_COLUMNS) + 1), dtype=np.float32))
     top3_action_matrix = (np.concatenate(top3_action_rows, axis=0)
-                          if top3_action_rows else np.empty((0, len(TOP3_ACTION_COLUMNS) + 1), dtype=np.float32))
-    stats["action_rows"] = len(action_matrix)
+                          if top3_action_rows else np.empty((0, len(TOP3_ACTION_COLUMNS) + 2), dtype=np.float32))
+    stats["action_rows"] = len(top3_action_matrix)
+    stats["payment_rows"] = len(amounts)
     return Samples(
         np.asarray(threat, dtype=np.float32).reshape(-1, len(DANGER_FEATURES) + 2),
         np.asarray(tenpai, dtype=np.float32).reshape(-1, len(SEAT_FEATURES) + 1),
         np.asarray(rank_data, dtype=np.float32).reshape(-1, len(RANK_FEATURES) + 1),
-        rows, amounts, dict(stats), leaves,
-        action_matrix,
-        top3_action_matrix,
+        rows, amounts, dict(stats), leaves, top3_action_matrix,
     )
 
 
-def _action_rows(hand: list[dict]) -> tuple[list[np.ndarray], list[np.ndarray]]:
+def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
+                 record: RecordedHand, hand_index: int, final: tuple[int, ...],
+                 has_following: bool):
     """回放一局并将每个公开动作窗口展平为候选行和一个选择标签。"""
-    rows, top3_rows = [], []
+    top3_rows, payments = [], []
+    tenpai_rows, leaf_rows, event_rows = [], [], []
+    next_discard = [None] * len(hand)
+    last_discard = {}
+    for index in range(len(hand) - 1, -1, -1):
+        event = hand[index]
+        actor = event.get("actor")
+        if actor is not None:
+            next_discard[index] = last_discard.get(actor)
+            if event["type"] == "dahai":
+                last_discard[actor] = index
 
-    def collect(_, position, choices, shown, __):
-        matrix = action_features(position, choices)
-        top3_matrix = top3_action_features(position, choices)
+    def collect(env, position, choices, shown, event, index):
+        if isinstance(shown, Action) and shown.action_type in (ActionType.RON, ActionType.TSUMO):
+            payments.extend(_payment_samples(env, position, shown, event))
+        post_riichi = bool(position.history.accepted & ~(1 << position.player))
+        if not post_riichi:
+            return None
         target = action_labels(choices, shown)
-        return np.column_stack((matrix, target)), np.column_stack((top3_matrix, target))
+        group = np.full(len(choices), group_offset + index, dtype=np.int64)
+        top3_matrix = top3_action_features(position, choices)
+        if post_riichi and isinstance(shown, Action) and shown.action_type not in (
+            ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI,
+        ):
+            threat = ThreatFeatures(position)
+            unknown_indices = [-1, -1, -1]
+            for relative, seat in enumerate((position.player + i) % 4 for i in (1, 2, 3)):
+                if position.players[seat].riichi:
+                    continue
+                unknown_indices[relative] = tenpai_offset + len(tenpai_rows)
+                tenpai_rows.append((*threat.seat(seat), bool(_waits(env, seat))))
+            view = TurnView(position, position.player, position.discards)
+            leaf_features = LeafFeatures(view, threat)
+            candidate = leaf_features._native_candidate(shown)
+            values = leaf_features.row(shown)
+            next_hand = (hand_index + 1) * 4 + position.player if has_following else -1
+            leaf_rows.append((*values, *unknown_indices,
+                              (record.result.scores[position.player] - position.scores[position.player]) / 1000,
+                              next_hand, 2.5 - final[position.player]))
+            event_rows.append((context(position, candidate, False),
+                               record.payment(position, index),
+                               next_discard[index] == record.closing_discard))
+        return np.column_stack((top3_matrix, group, target))
 
-    for block, top3_block in replay_actions_before_events(hand, collect):
-        rows.append(block)
-        top3_rows.append(top3_block)
-    return rows, top3_rows
+    for block in replay_actions_before_events(hand, collect):
+        top3_rows.append(block)
+    return top3_rows, payments, tenpai_rows, leaf_rows, event_rows
+
+
+def _payment_samples(env, position, shown: Action, event: dict) -> list[tuple]:
+    """用引擎按实际和牌条件复算每家基础支付，不依赖多家和牌合并 deltas。"""
+    winner = position.player
+    tsumo = shown.action_type == ActionType.TSUMO
+    tile = shown.tile if shown.tile is not None else position.draw
+    if tile is None:
+        return []
+    log = env.mjai_log
+    reach_index = next((i for i in range(len(log) - 1, -1, -1)
+                        if log[i].get("type") == "reach" and log[i].get("actor") == winner), None)
+    calls = {"chi", "pon", "daiminkan", "ankan", "kakan"}
+    after_reach = log[reach_index + 1:] if reach_index is not None else []
+    own_discards = sum(item.get("type") == "dahai" and item.get("actor") == winner
+                       for item in after_reach)
+    ippatsu = bool(position.players[winner].riichi and reach_index is not None
+                   and own_discards == 1
+                   and not any(item.get("type") in calls for item in after_reach))
+    first_discards = sum(item.get("type") == "dahai" for item in log[:reach_index or 0])
+    double_riichi = bool(position.players[winner].riichi and reach_index is not None
+                         and first_discards == (winner - position.dealer) % 4
+                         and not any(item.get("type") in calls for item in log[:reach_index]))
+    chankan = not tsumo and bool(log and log[-1].get("type") in ("kakan", "ankan"))
+    rinshan = bool(tsumo and env.is_rinshan_flag)
+    dora = [marker.uid for marker in position.indicators]
+    if position.players[winner].riichi:
+        dora.extend(mjai_to_tid(marker) for marker in event.get("ura_markers", ()))
+    hand = HandEvaluator(env.hands[winner], env.melds[winner])
+    result = hand.calc(
+        tile, dora,
+        Conditions(tsumo=tsumo, riichi=position.players[winner].riichi,
+                   double_riichi=double_riichi, ippatsu=ippatsu,
+                   haitei=tsumo and position.live_count <= 0,
+                   houtei=not tsumo and position.live_count <= 0,
+                   rinshan=rinshan, chankan=chankan,
+                   tsumo_first_turn=bool(tsumo and env.is_first_turn),
+                   player_wind=(winner - position.dealer) % 4,
+                   round_wind=position.kyoku // 4),
+    )
+    if not result.is_win:
+        return []
+    target = winner if tsumo else event["target"]
+    samples = []
+    for payer in range(4):
+        if payer == winner or not tsumo and payer != target:
+            continue
+        amount = (result.tsumo_agari_ko if payer != position.dealer
+                  else result.tsumo_agari_oya) if tsumo else result.ron_agari
+        if amount > 0:
+            samples.append((*payment_features(position, winner, payer,
+                                              "tsumo" if tsumo else "ron"), amount))
+    return samples

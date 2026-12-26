@@ -167,7 +167,7 @@ def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) 
 
 
 def replay_actions_before_events[T](
-    events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, int], T | None],
+    events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, dict, int], T | None],
     *, active_only: bool = False,
 ) -> list[T]:
     """在每个可行动事件前提取完整合法动作集合和真实动作。
@@ -181,6 +181,7 @@ def replay_actions_before_events[T](
     out = []
     pending = None
     history = PublicHistory()
+    active_seats = set()
     action_events = {"dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "kita",
                      "hora", "ryukyoku", "none"}
     for index, event in enumerate(events):
@@ -194,15 +195,19 @@ def replay_actions_before_events[T](
             break
         if kind in action_events:
             actor = event.get("actor")
-            if actor is not None and (not active_only or
-                                      (history.accepted and not history.accepted & (1 << actor))):
+            if active_only and actor is not None and actor not in active_seats:
+                if (history.accepted.bit_count() == 1
+                        and not history.accepted & (1 << actor)):
+                    active_seats.add(actor)
+            collect_actor = actor is not None and (not active_only or actor in active_seats)
+            if collect_actor:
                 obs = env.get_observation(actor)
                 mapping = choice_map_from_observation(env, obs)
                 choices = list(mapping)
                 position = Position.from_observation(obs, len(env.wall) - 14, choices, history)
                 shown = _choice_for_event(choices, event, pending)
                 if shown is not None:
-                    row = collect(env, position, choices, shown, index)
+                    row = collect(env, position, choices, shown, event, index)
                     if row is not None:
                         out.append(row)
                 elif kind not in ("none",):

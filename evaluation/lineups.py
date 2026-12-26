@@ -156,8 +156,8 @@ def main():
     parser.add_argument("--checkpoint", "--model", type=Path, help="交给本家策略加载器的权重路径")
     parser.add_argument("--policy-options", default="{}", help="本家策略加载器的 JSON 关键字参数")
     parser.add_argument("--top3", type=Path, default=Path("data/models/top3-70e11de.pt"))
-    parser.add_argument("--top3-actions", type=Path,
-                        help="完整动作 Top3 权重，默认使用牌效回退")
+    parser.add_argument("--top3-actions", type=Path, default=Path("data/models/top3-action.json.gz"),
+                        help="完整动作 Top3 权重")
     parser.add_argument("--root", type=Path, default=Path("data/validation-mixed"))
     parser.add_argument("--start", type=int, default=181908001)
     parser.add_argument("--seeds", type=int, default=24, help="正式比较用 6 的倍数，默认 24")

@@ -20,12 +20,12 @@ class TakeoverSeat(MortalSeat):
 
     def react(self, position: Position) -> Choice:
         seat = position.player
-        if not position.history.accepted:
-            return super().react(position)
-        if (position.players[seat].riichi
-                or not any(who.riichi for i, who in enumerate(position.players) if i != seat)
-                or (not self.active and position.history.accepted.bit_count() != 1)):
-            return super().react(position)
+        if not self.active:
+            if (not position.history.accepted
+                    or position.players[seat].riichi
+                    or not any(who.riichi for i, who in enumerate(position.players) if i != seat)
+                    or position.history.accepted.bit_count() != 1):
+                return super().react(position)
         if self.agent is None:
             begin = perf_counter_ns()
             chosen = super().react(position)

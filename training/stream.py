@@ -3,7 +3,8 @@
 import numpy as np
 
 from decision.predictors import load_predictor
-from decision.payment import PAYMENT_VALUES
+from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
+from decision.payment import PAYMENT_COLUMNS, PAYMENT_VALUES
 from decision.value import RANK_UTILITY
 
 from .metrics import calibration, errors, scores
@@ -19,16 +20,124 @@ def read(path, name):
             if not path.name.startswith("train"):
                 m = m[m[:, -2] == 1]
             return m[:, :-2], m[:, -1].astype(int)
-        if name in ("action", "top3_action"):
+        if name == "action":
+            m = data["top3_action"]
+            start = len(TOP3_ACTION_COLUMNS) - len(ACTION_COLUMNS)
+            return m[:, start:-2], m[:, -1].astype(int)
+        if name == "top3_action":
             m = data[name]
-            return m[:, :-1], m[:, -1].astype(int)
+            return m[:, :-2], m[:, -1].astype(int)
         if name == "pay":
             m = data["pay"]
             values = {value: index for index, value in enumerate(PAYMENT_VALUES)}
-            labels = np.asarray([values[int(amount)] for amount in m[:, 2]], dtype=int)
-            return np.concatenate((m[:, :2], m[:, 3:]), axis=1), labels
+            labels = np.asarray([values[int(amount)] for amount in m[:, -1]], dtype=int)
+            return m[:, :len(PAYMENT_COLUMNS)], labels
     with np.load(path.parent / "targets" / path.name) as data:
         return data["x"], data[name]
+
+
+def grouped_read(path, name):
+    with np.load(path) as data:
+        rows = data["top3_action"]
+        start = len(TOP3_ACTION_COLUMNS) - len(ACTION_COLUMNS)
+        features = rows[:, :-2] if name == "top3_action" else rows[:, start:-2]
+        return features, rows[:, -2].astype(np.int64), rows[:, -1].astype(np.int8)
+
+
+def grouped_blocks(paths, name, size):
+    """按决策组流式读取候选，组内候选不会跨批次拆开。"""
+    rows, groups, labels, count, group_offset = [], [], [], 0, 0
+    for path in paths:
+        x, group, y = grouped_read(path, name)
+        if not len(x):
+            continue
+        group = group + group_offset
+        group_offset = int(group.max()) + 1
+        rows.append(x)
+        groups.append(group)
+        labels.append(y)
+        count += len(x)
+        if count >= size:
+            yield np.concatenate(rows), np.concatenate(groups), np.concatenate(labels)
+            rows, groups, labels, count = [], [], [], 0
+    if count:
+        yield np.concatenate(rows), np.concatenate(groups), np.concatenate(labels)
+
+
+def measure_choices(paths, name, model, classes, top_k=3):
+    """评估合法候选集合上的归一化交叉熵、Top-k 命中率和实际动作准确率。"""
+    loss = hits = correct = decisions = 0
+    for path in paths:
+        x, groups, labels = grouped_read(path, name)
+        if not len(x):
+            continue
+        scores = np.log(np.clip(model.predict(x)[:, 1], 1e-12, 1.0))
+        boundaries = np.flatnonzero(np.diff(groups)) + 1
+        starts = np.concatenate(([0], boundaries))
+        ends = np.concatenate((boundaries, [len(groups)]))
+        for start, end in zip(starts, ends, strict=True):
+            chosen = np.flatnonzero(labels[start:end])
+            if len(chosen) != 1:
+                raise ValueError(
+                    f"动作组应恰有一个真实选择 path={path.name} group={groups[start]}"
+                )
+            local = scores[start:end]
+            local -= local.max()
+            probability = np.exp(local)
+            probability /= probability.sum()
+            target = int(chosen[0])
+            loss -= np.log(max(float(probability[target]), 1e-12))
+            order = np.argsort(-probability)
+            hits += target in order[:top_k]
+            correct += int(order[0] == target)
+            decisions += 1
+    if decisions == 0:
+        raise ValueError(f"{name} 没有合法动作决策组")
+    return {
+        "choice_log_loss": float(loss / decisions),
+        "top3_hit_rate": float(hits / decisions),
+        "choice_accuracy": float(correct / decisions),
+        "decisions": decisions,
+    }
+
+
+def measure_relu_choices(paths, record, top_k=3):
+    """在每个合法候选组内评估序列化 ReLU 排序器。"""
+    from opponents.top3 import ReLUActionModel
+
+    model = ReLUActionModel.load(record)
+    loss = hits = correct = decisions = 0
+    for path in paths:
+        x, groups, labels = grouped_read(path, "top3_action")
+        if not len(x):
+            continue
+        boundaries = np.flatnonzero(np.diff(groups)) + 1
+        starts = np.concatenate(([0], boundaries))
+        ends = np.concatenate((boundaries, [len(groups)]))
+        for start, end in zip(starts, ends, strict=True):
+            chosen = np.flatnonzero(labels[start:end])
+            if len(chosen) != 1:
+                raise ValueError(
+                    f"动作组应恰有一个真实选择 path={path.name} group={groups[start]}"
+                )
+            scores = model.scores(x[start:end])
+            scores -= scores.max()
+            probabilities = np.exp(np.clip(scores, -60, 0))
+            probabilities /= probabilities.sum()
+            target = int(chosen[0])
+            order = np.argsort(-probabilities)
+            loss -= np.log(max(float(probabilities[target]), 1e-12))
+            hits += target in order[:top_k]
+            correct += int(order[0] == target)
+            decisions += 1
+    if not decisions:
+        raise ValueError("Top3 全动作留出集没有决策组")
+    return {
+        "choice_log_loss": float(loss / decisions),
+        "top3_hit_rate": float(hits / decisions),
+        "choice_accuracy": float(correct / decisions),
+        "decisions": decisions,
+    }
 
 
 def targets(path, ready, rank):

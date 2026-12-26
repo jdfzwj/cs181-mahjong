@@ -71,6 +71,7 @@ dependencies = [
 [package.optional-dependencies]
 learn = [
     { name = "scikit-learn" },
+    { name = "torch" },
 ]
 mortal = [
     { name = "torch" },
@@ -87,6 +88,7 @@ requires-dist = [
     { name = "pyarrow", marker = "extra == 'replay'", specifier = ">=26.0.1" },
     { name = "riichienv", specifier = "==0.4.12" },
     { name = "scikit-learn", marker = "extra == 'learn'", specifier = ">=1.7,<2" },
+    { name = "torch", marker = "extra == 'learn'", specifier = ">=2.15.0,<3" },
     { name = "torch", marker = "extra == 'mortal'", specifier = ">=2.15.0,<3" },
 ]
 provides-extras = ["replay", "mortal", "learn"]

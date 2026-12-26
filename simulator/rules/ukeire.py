@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .shanten import shanten
+from .shanten import shanten_with_melds
 from .tiles import Tile, counts_of
 
 if TYPE_CHECKING:
@@ -23,19 +23,20 @@ def remaining_counts(game: Position, hand: list[Tile] | None = None, discarded: 
     return remaining
 
 
-def improving_tiles(counts: list[int], remaining: list[int]) -> list[int]:
-    base = shanten(counts)
+def improving_tiles(counts: list[int], remaining: list[int], fixed_melds: int = 0) -> list[int]:
+    base = shanten_with_melds(counts, fixed_melds)
     mask = [0] * 34
     trial = counts.copy()
     for kind, copies in enumerate(remaining):
         if copies > 0 and counts[kind] < 4:
             trial[kind] += 1
-            if shanten(trial) < base:
+            if shanten_with_melds(trial, fixed_melds) < base:
                 mask[kind] = copies
             trial[kind] -= 1
     return mask
 
 
 def ukeire(game: Position, hand: list[Tile], discarded: int) -> tuple[int, list[int]]:
-    mask = improving_tiles(counts_of(hand), remaining_counts(game, hand, discarded))
+    mask = improving_tiles(counts_of(hand), remaining_counts(game, hand, discarded),
+                           len(game.players[game.player].melds))
     return sum(mask), mask

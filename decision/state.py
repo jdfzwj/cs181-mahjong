@@ -10,10 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from functools import cached_property
 
-from riichienv import calculate_shanten
-
 from simulator.rules.tiles import Tile
 from simulator.rules.ukeire import ukeire
+from simulator.rules.shanten import shanten_with_melds
 from simulator import Discard, Position
 
 
@@ -27,7 +26,8 @@ class Candidate:
 
     @cached_property
     def distance(self) -> int:
-        return calculate_shanten([tile.uid for tile in self.hand])
+        melds = len(self.game.players[self.game.player].melds)
+        return shanten_with_melds(self.hand, melds)
 
     @cached_property
     def _improvements(self) -> tuple[int, list[int]]:
