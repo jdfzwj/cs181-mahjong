@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
 
 from .predictors import Predictor, load_predictor
 from simulator import Position
-from simulator.rules.tiles import Tile, is_terminal_or_honor, next_dora
+from simulator.rules.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
 from simulator.settlement import Payment
 
 
@@ -50,6 +51,26 @@ def base_from_result(result, *, tsumo: bool, dealer: bool) -> int:
         return (result.tsumo_agari_ko // (2 if dealer else 1) if tsumo
                 else result.ron_agari // (6 if dealer else 4))
     return base_points(result.han, result.fu)
+
+
+def ura_base_points(position: Position, tile: Tile, result, *, tsumo: bool) -> tuple[int, ...]:
+    hero = position.players[position.player]
+    tiles = [*hero.hand, *(item for meld in hero.melds for item in meld.tiles)]
+    if not tsumo:
+        tiles.append(tile)
+    hand = counts_of(tiles)
+    bonuses = Counter()
+    for kind, visible in enumerate(position.visible_counts()):
+        bonuses[hand[next_dora(kind)]] += max(0, 4 - visible)
+    slots = len(position.indicators)
+    reachable = [{0}, *(set() for _ in range(slots))]
+    for bonus, copies in bonuses.items():
+        after = [set() for _ in reachable]
+        for used, totals in enumerate(reachable):
+            for count in range(min(copies, slots - used) + 1):
+                after[used + count].update(total + bonus * count for total in totals)
+        reachable = after
+    return tuple(sorted({base_points(result.han + bonus, result.fu) for bonus in reachable[slots]}))
 
 
 def win_payment(position: Position, winner: int, payer: int | None, base: int) -> Payment:

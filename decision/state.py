@@ -44,23 +44,26 @@ class Candidate:
 
 
 class TurnView:
-    def __init__(self, game: Position, player: int, actions: list[Discard]):
+    def __init__(self, game: Position, player: int, actions: list[Discard], *,
+                 collapse_equivalent: bool = True):
         if player != game.player:
             raise ValueError("观测与行动者不匹配")
         self.game = game
         self.player = player
         self._tiles = {t.uid: t for t in game.players[player].hand}
         # 实战保留实体编号，MJAI 只区分牌种、赤牌与立直。两边都按后者计候选。
-        distinct = {}
-        for action in actions:
-            tile = self._tiles[action.uid]
-            distinct.setdefault((tile.kind, tile.aka, action.riichi), action)
-        self.actions = list(distinct.values())
+        if collapse_equivalent:
+            distinct = {}
+            for action in actions:
+                tile = self._tiles[action.uid]
+                distinct.setdefault((tile.kind, tile.aka, action.riichi), action)
+            actions = list(distinct.values())
+        self.actions = actions
         self._candidates: dict[int, Candidate] = {}
 
     @classmethod
-    def from_position(cls, game: Position) -> TurnView:
-        return cls(game, game.player, game.discards)
+    def from_position(cls, game: Position, *, collapse_equivalent: bool = True) -> TurnView:
+        return cls(game, game.player, game.discards, collapse_equivalent=collapse_equivalent)
 
     @property
     def facing_riichi(self) -> bool:

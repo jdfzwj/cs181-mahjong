@@ -32,7 +32,7 @@ from .events import ROLES, context, draw_payment, representative, role_allowed, 
 from .actions import features as action_features, native_action_score
 from .leaf import EVENTS, LeafFeatures
 from .model import PlanningModel
-from .payment import BasePaymentModel, base_from_result, base_points, merge_ron, win_payment
+from .payment import BasePaymentModel, base_from_result, merge_ron, ura_base_points, win_payment
 from .policy import DiscardPolicy
 from .state import Candidate, TurnView
 from .value import OutcomeValue
@@ -472,9 +472,9 @@ class PlanningDiscard(DiscardPolicy):
         minimum = base_from_result(result, tsumo=tsumo, dealer=dealer)
         amounts = ((1., minimum),)
         if isinstance(self.model.payment, BasePaymentModel) and game.players[game.player].riichi and not result.yakuman:
-            allowed = {base_points(han, result.fu) for han in range(result.han, 14)} if result.han < 13 else {minimum}
+            allowed = ura_base_points(game, Tile(tile), result, tsumo=tsumo)
             amounts = self.model.payment.distribution(game, game.player, payer, Tile(tile),
-                                                      tuple(allowed), minimum)
+                                                      allowed, minimum)
         settlements = [win_payment(game, game.player, payer, base).apply(table, game.player, accepted, False)
                        for _, base in amounts]
         return sum(p * value for (p, _), value in zip(amounts, evaluate.many(table, settlements), strict=True))
@@ -495,13 +495,13 @@ class PlanningDiscard(DiscardPolicy):
             log_scores -= log_scores.max()
             action_probabilities = dict(zip(choices, map(float, log_scores), strict=True))
         if discards:
-            view = TurnView.from_position(game)
+            view = TurnView.from_position(game, collapse_equivalent=False)
             self.last_plan = search.run(view)
-            values = {entry.action: entry.value for entry in self.last_plan.actions}
-            if self.objective == "points":
-                values = {action: value / 1000 for action, value in values.items()}
-            for action in view.actions:
-                value = values[action]
+            for entry in self.last_plan.actions:
+                if entry.pruned:
+                    continue
+                action = entry.action
+                value = entry.value / 1000 if self.objective == "points" else entry.value
                 if action in action_probabilities:
                     value += 0.025 * action_probabilities[action]
                 estimates.append((value, 1, action))
@@ -509,8 +509,8 @@ class PlanningDiscard(DiscardPolicy):
                          for action in native)
         if not estimates:
             return None
-        # 原生动作和弃牌采用同一效用方向。平分时保留弃牌，再按 MJAI 动作顺序稳定选择。
-        return max(estimates, key=lambda item: (item[0], item[1], repr(item[2])))[2]
+        # 同效用时保留弃牌，弃牌之间沿用搜索的牌效排序。
+        return max(estimates, key=lambda item: (item[0], item[1]))[2]
 
     def choose(self, view: TurnView) -> Discard:
         self.last_plan = self.plan(view)
