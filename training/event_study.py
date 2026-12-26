@@ -156,7 +156,8 @@ def main() -> None:
         }
 
     if "logistic" in probabilities and "hist" in probabilities:
-        logistic, hist = probabilities["logistic"]
+        logistic = probabilities["logistic"]
+        hist = probabilities["hist"]
         temperature = _fit_temperature(hist[0], fit_y)
         blend = _fit_blend(logistic[0], hist[0], fit_y)
         calibrated = tuple(_probability_temperature(row, temperature)
