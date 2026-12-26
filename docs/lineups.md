@@ -6,14 +6,31 @@
 
 | 受测本家 | 接管后的三名对手 | 半庄场数 |
 |---|---|---:|
-| ECHO | Mortal + Top3 + Greedy | 96 |
-| Mortal | Mortal + Top3 + Greedy | 96 |
-| Top3 | Mortal + Top3 + Greedy | 96 |
-| Greedy | Mortal + Top3 + Greedy | 96 |
+| ECHO | Mortal + Top3 + Greedy | 384 |
+| Mortal | Mortal + Top3 + Greedy | 384 |
+| Top3 | Mortal + Top3 + Greedy | 384 |
+| Greedy | Mortal + Top3 + Greedy | 384 |
 
-四组使用同一批 24 个种子（`181908001–181908024`），每个种子轮换本家四席。同一种子和席位下，四种本家策略遇到的对手顺序相同。每个本家席位分别把三名对手的六种相对次序各安排四次。作为对手时，Top3 与 Greedy 也接收完整合法动作。策略验证加载 Top3 原弃牌网络与全动作权重。Greedy 使用向听、有效进张和安全度评价弃牌、鸣牌与跳过。
+四组使用同一批 96 个种子（`181908001–181908096`），每个种子轮换本家四席。同一种子和席位下，四种本家策略遇到的对手顺序相同。每个本家席位分别把三名对手的六种相对次序各安排 16 次。作为对手时，Top3 与 Greedy 也接收完整合法动作。策略验证加载 Top3 原弃牌网络与全动作权重。Greedy 使用向听、有效进张和安全度评价弃牌、鸣牌与跳过。
 
 所有半庄均纳入统计，包括未触发接管的场次。同一种子和席位逐事件检查首次接管前的公开历史。主指标为平均最终顺位，并报告 ECHO 相对三个对照的配对顺位差。95% 区间按种子重抽样，同一种子的四席一起抽取。辅报四位率、平均终局点数、整场与接管小局的和牌率和放铳率、动作类型分布及本家决策延迟 P50/P95。Mortal 的延迟包含会话和批推理等待。
+
+## 全动作验证结果
+
+共 1,536 场半庄，所有种子的四席均通过首次接管前的公开历史检查。其中沿用前 24 个种子的逐场记录，新增 72 个种子在 WSL 上用 12 个进程耗时 7 分 42 秒。净得点按终局点数减起始 25,000 点计算。下表的和牌率及放铳率以接管小局为分母。
+
+| 本家 | 平均顺位 | 四位率 | 平均净得点 | 接管小局 | 和牌率 | 放铳率 | P50/P95 毫秒 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ECHO | 2.560 | 26.82% | −1,080 | 1,802 | 10.04% | 14.82% | 85.5 / 117.5 |
+| Mortal | 2.456 | 23.44% | +940 | 1,863 | 12.18% | 10.74% | 6.7 / 10.5 |
+| Top3 | 2.445 | 23.44% | +1,328 | 1,804 | 11.70% | 11.86% | 3.3 / 5.9 |
+| Greedy | 2.768 | 36.20% | −3,437 | 1,757 | 13.49% | 25.95% | 0.5 / 2.0 |
+
+ECHO 相对 Greedy 的配对顺位差为 −0.208，95% 区间为 [−0.323, −0.091]。相对 Mortal 与 Top3 分别为 +0.104 [−0.016, +0.229] 和 +0.115 [−0.024, +0.253]，两个区间都跨零。ECHO 选择了 753 次吃、347 次碰和 46 次杠，10,212 次接管决策中有 1,888 次（18.49%）超过 100 毫秒。
+
+离线分区处理了 100,000 / 4,800 / 4,800 场半庄。124 场因结算解析失败跳过。全动作 Top3 的第三轮训练取得最低调参集 Log Loss，留出集首选命中率为 74.65%，前三命中率为 96.06%，Log Loss 为 0.666。支付模型选中提升树，留出集 Log Loss 为 1.801，Brier Score 为 0.768。
+
+对局报告和逐场记录位于 `data/validation-mixed/full-action-96/`，预测质量和概率校准结果位于 `data/full-action/model/metrics.json`。
 
 ## 历史四阵容对照
 
@@ -69,7 +86,7 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THRE
   --top3 data/models/top3-70e11de.pt --top3-action-device cuda
 ```
 
-固定混合桌通过以下入口运行，单种子冒烟可用 `--seeds 1` 写入单独目录。历史四阵容的逐场结果位于 `data/lineups-r1/`。
+以下命令在新目录复跑 96 种子混合桌。单种子冒烟可用 `--seeds 1` 写入单独目录。历史四阵容的逐场结果位于 `data/lineups-r1/`。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
@@ -77,5 +94,6 @@ OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   --policy-loader decision.planning:load_echo_factory \
   --checkpoint data/full-action/model/planning.json.gz \
   --top3-actions data/full-action/model/top3-action.json.gz \
-  --root data/validation-mixed/full-action
+  --seeds 96 --workers 12 \
+  --root data/validation-mixed/full-action-96-rerun
 ```
