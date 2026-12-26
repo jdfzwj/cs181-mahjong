@@ -40,7 +40,7 @@ def paired_game(teacher, seed, make):
         elif match.public_trace() != prefix:
             raise RuntimeError("未接管场次与四家 Mortal 对局不一致")
         rows.append({**row, "seed": seed, "control_rank": ranks[seat], "control_score": base.scores[seat],
-                     "takeover_hands": hero.triggered, "takeover_ms": hero.times, "depths": hero.depths})
+                     "takeover_hands": hero.triggered, "takeover_ms": hero.times})
     return rows
 
 

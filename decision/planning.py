@@ -1,30 +1,24 @@
-"""有限深度 Expectimax。比较本家合法弃牌及原生动作，搜索四人结算和未来机会。
+"""单步 Expectimax。比较本家合法弃牌及原生动作，估计四人结算和后续局面价值。
 
-每个机会节点先处理当前弃牌的荣和，再使用牌谱条件事件估计。最浅层将
-局末分支使用半庄价值，截断分支使用局中价值。增加深度时展开下一次自己的决策。
-有限采样会忽略没有展开的对手细节，实战仍由 RiichiEnv 执行完整规则。
+每个机会节点先处理当前弃牌的荣和，再使用监督学习得到的条件事件和支付模型。
+继续分支由局中价值函数压缩，局末分支通过规则结算后调用半庄价值函数。
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 from itertools import product
 from pathlib import Path
-from time import perf_counter_ns
 
 import numpy as np
-from riichienv import check_riichi_candidates
 from riichienv import Action, ActionType
 
-from riichienv.convert import tid_to_mjai
-
-from simulator.rules.scoring import score_win, visible_win, waits
-from simulator.rules.tiles import RED, Tile
+from simulator.rules.scoring import visible_win
+from simulator.rules.tiles import Tile
 from simulator import Discard, Position
-from simulator.position import River
 
 from simulator.settlement import Payment, Table
 
@@ -35,25 +29,18 @@ from .model import PlanningModel
 from .outcomes import LearnedOutcomes, Result
 from .payment import BasePaymentModel, base_from_result, ura_base_points, win_payment
 from .policy import DiscardPolicy
-from .state import Candidate, TurnView
+from .state import TurnView
 from .value import OutcomeValue
 
 
 @dataclass(frozen=True)
 class SearchConfig:
-    depth: int = 1
     payment_samples: int = 16
-    draw_samples: int = 2
-    max_nodes: int = 1400
-    budget_ms: float | None = 100.
-    bounded_prune: bool = True
     call_lookahead: bool = True
 
     def __post_init__(self):
-        if not 1 <= self.depth <= 3 or min(self.payment_samples, self.draw_samples, self.max_nodes) < 1:
-            raise ValueError("深度在 1 到 3 之间，分支预算为正数")
-        if self.budget_ms is not None and self.budget_ms <= 0:
-            raise ValueError("时间预算必须为正")
+        if self.payment_samples < 1:
+            raise ValueError("支付分支采样数必须为正")
 
 
 @dataclass
@@ -63,73 +50,18 @@ class ActionEstimate:
     by_seat: tuple[float, ...]
     deal_in: float
     branches: dict[str, float]
-    pruned: bool = False
 
 
 @dataclass
 class Plan:
     actions: list[ActionEstimate]
-    depth: int
     nodes: int
-    pruned: int
     p_tenpai: tuple[float, ...]
-
-
-class BudgetExpired(Exception):
-    pass
 
 
 def _accepted(pos: Position) -> int:
     mask = pos.history.accepted
     return ((mask >> pos.player) | (mask << (4 - pos.player))) & 15
-
-
-def _draws(pos: Position, child: Candidate, limit: int) -> list[tuple[float, int]]:
-    """给定已等到下次弃牌，从未见牌按枚数抽样，排除已在事件分支计入的自摸。"""
-    visible = pos.visible_counts()
-    all_known = {
-        tile.uid for player in pos.players
-        for tile in [*player.hand, *(r.tile for r in player.river),
-                     *(tile for meld in player.melds for tile in meld.tiles)]
-    } | {tile.uid for tile in pos.indicators}
-    ready = set(waits(pos, child.hand)) if child.distance == 0 else set()
-    counts = Counter()
-    for kind, count in enumerate(visible):
-        unseen = max(0, 4 - count)
-        if not unseen:
-            continue
-        if kind in ready and score_win(pos, child.hand, kind, tsumo=True) is not None:
-            continue
-        red = 4 * kind
-        if red in RED and red not in all_known:
-            counts[red] = 1
-            unseen -= 1
-        if unseen:
-            normal = next((red + index for index in range(4)
-                           if red + index not in all_known and red + index not in RED), None)
-            if normal is not None:
-                counts[normal] = unseen
-    return representative(counts, limit)
-
-
-def _next_view(pos: Position, candidate: Candidate, draw: int) -> TurnView:
-    hero = pos.players[pos.player]
-    players = pos.players.copy()
-    hand = candidate.hand + [Tile(draw)]
-    players[pos.player] = replace(
-        hero, hand=hand, river=[*hero.river, River(candidate.tile)],
-        last_tedashi=candidate.tile if candidate.tile.uid != pos.draw else hero.last_tedashi,
-    )
-    wall = max(0, pos.live_count - 4)
-    uids = [tile.uid for tile in hand]
-    reach = set()
-    if wall >= 4 and pos.scores[pos.player] >= 1000 and all(not meld.native.opened for meld in hero.melds):
-        reach = set(check_riichi_candidates(uids))
-    actions = [Discard(uid, declare) for uid in uids for declare in ((False, True) if uid in reach else (False,))]
-    history = pos.history.advance([dict(type="dahai", actor=pos.player, pai=tid_to_mjai(candidate.tile.uid),
-                                        tsumogiri=candidate.tile.uid == pos.draw)])
-    return TurnView.from_position(replace(pos, history=history, players=players, live_count=wall,
-                                          actions=actions, draw=draw, pending_tile=None, pending_actor=None))
 
 
 EVENT_ROLES = tuple(
@@ -147,28 +79,16 @@ class _Search:
         self.player, self.explain = player, explain
         self.outcomes = outcomes
         self.evaluate = outcomes.evaluate if outcomes is not None else OutcomeValue(model.rank, objective, player)
-        self.deadline = None if config.budget_ms is None else perf_counter_ns() + int(config.budget_ms * 1e6)
-        self.nodes = self.pruned = 0
-        self.iterating = False
+        self.nodes = 0
         self._predictions = {}
         self._ron_scores: dict[tuple[Table, int, bool], list] = {}
         self._safe_scores: dict[tuple, tuple[float, float, dict[str, float]]] = {}
 
     def run(self, view: TurnView) -> Plan:
-        self.iterating = False
-        actions, ready = self.order(view, 1)
-        depth = 1
-        self.iterating = True
-        for step in range(2, self.config.depth + 1):
-            try:
-                updated, _ = self.order(view, step, ordered=[entry.action for entry in actions])
-            except BudgetExpired:
-                break
-            actions, depth = updated, step
-        self.iterating = False
-        return Plan(actions, depth, self.nodes, self.pruned, ready)
+        actions, ready = self.order(view)
+        return Plan(actions, self.nodes, ready)
 
-    def order(self, view: TurnView, depth: int, ordered: list[Discard] | None = None):
+    def order(self, view: TurnView, ordered: list[Discard] | None = None):
         pos = view.game
         table = Table.from_position(pos)
         accepted = _accepted(pos)
@@ -179,7 +99,7 @@ class _Search:
             ready, risk = self.model.threat.estimate(pos, tiles)
             leaf = self.model.leaf
             values = events = [None] * len(tiles)
-            expand = self.model.roles is not None or self.config.depth > 1
+            expand = self.model.roles is not None
             if leaf is not None:
                 x = LeafFeatures(view).matrix(view.actions, ready, full=self.model.roles is not None)
                 values = leaf.values(x, self.objective, table.scores[self.player])
@@ -191,25 +111,19 @@ class _Search:
             self._predictions[view] = ready, dict(zip(view.actions, predictions, strict=True))
         ready, data = self._predictions[view]
         estimates = []
-        best = float("-inf")
         for action in ordered:
             probs, leaf_value, events, learned = data[action]
             self.nodes += 1
-            if self.iterating and (self.nodes > self.config.max_nodes or
-                                   self.deadline is not None and perf_counter_ns() > self.deadline):
-                raise BudgetExpired
-            node = self.assess(view, table, accepted, action, tuple(probs), depth, best, leaf_value, events, learned)
+            node = self.assess(view, table, accepted, action, tuple(probs), leaf_value, events, learned)
             if abs(sum(node.branches.values()) - 1) > 1e-7 or min(node.branches.values()) < -1e-8:
                 raise RuntimeError("机会节点概率不守恒")
             if self.objective == "rank" and not -1.500001 <= node.value <= 1.500001:
                 raise RuntimeError("顺位效用越界")
-            if not node.pruned:
-                best = max(best, node.value)
             estimates.append(node)
 
         def sort_key(entry):
             candidate = view.describe(entry.action)
-            return entry.pruned, -entry.value, candidate.distance, -candidate.ukeire, entry.action.riichi, entry.action.uid
+            return -entry.value, candidate.distance, -candidate.ukeire, entry.action.riichi, entry.action.uid
 
         return sorted(estimates, key=sort_key), tuple(map(float, ready))
 
@@ -303,11 +217,11 @@ class _Search:
         self._ron_scores[key] = matrix
         return matrix
 
-    def _safe_value(self, table: Table, accepted: int, key: tuple, short: bool, declare: bool):
-        cache_key = table, accepted, self.model.events.key(key), short, declare
+    def _safe_value(self, table: Table, accepted: int, key: tuple, declare: bool):
+        cache_key = table, accepted, self.model.events.key(key), False, declare
         if cache_key in self._safe_scores:
             return self._safe_scores[cache_key]
-        continuing, safe = self.model.events.safe(key, short, self.config.payment_samples)
+        continuing, safe = self.model.events.safe(key, False, self.config.payment_samples)
         outcomes = [payment.apply(table, self.player, accepted, declare) for _, payment in safe]
         estimated = self.evaluate.many(table, outcomes)
         value = sum(weight * score for (weight, _), score in zip(safe, estimated, strict=True))
@@ -318,31 +232,14 @@ class _Search:
         self._safe_scores[cache_key] = result
         return result
 
-    @staticmethod
-    def _transition(probabilities, leaf_value):
-        """用学习到的互斥事件分布拆分继续搜索和局末叶子估值。"""
-        values = np.asarray(probabilities, dtype=np.float64)
-        values = np.clip(values, 0, None)
-        total = values.sum()
-        if total <= 0 or len(values) != len(EVENTS):
-            raise RuntimeError("事件模型输出不是有效概率分布")
-        values /= total
-        continuing = float(values[0])
-        terminal = 1.0 - continuing
-        branches = {name: float(probability) for name, probability in zip(EVENTS[1:], values[1:])
-                    if probability > 0}
-        return continuing, terminal * float(leaf_value), branches
-
     def assess(self, view: TurnView, table: Table, accepted: int, action: Discard, risk: tuple,
-               depth: int, incumbent: float, leaf_value, transition, learned) -> ActionEstimate:
+               leaf_value, transition, learned) -> ActionEstimate:
         pos = view.game
         hero = self.player
         candidate = view.describe(action)
         seats = [seat for seat in range(4) if seat != hero]
         p_safe = (1 - risk[seats[0]]) * (1 - risk[seats[1]]) * (1 - risk[seats[2]])
         p_ron = 1 - p_safe
-        short = depth > 1 and not action.riichi and pos.live_count > 0
-        draws = _draws(pos, candidate, self.config.draw_samples) if short else []
         if learned is not None:
             terms, continuing, safe_value, events = learned
         else:
@@ -352,40 +249,24 @@ class _Search:
                 for seat in seats:
                     chance *= risk[seat] if seat in winners else 1 - risk[seat]
                 terms += chance * value
-            if draws and transition is not None and leaf_value is not None:
-                continuing, safe_value, events = self._transition(transition[0], leaf_value)
-            elif not draws and leaf_value is not None:
+            if leaf_value is not None:
                 # 追立后不再有主动弃牌。标签以弃牌前为基准，已经包含立直棒。
                 continuing, safe_value, events = 0., float(leaf_value), {"safe_leaf": 1.}
             else:
                 key = context(pos, candidate, action.riichi)
-                continuing, safe_value, events = self._safe_value(table, accepted, key, bool(draws), action.riichi)
+                continuing, safe_value, events = self._safe_value(table, accepted, key, action.riichi)
         terms += p_safe * safe_value
         branches = {event: p_safe * weight for event, weight in events.items()}
         branches["hero_deal_in_immediate"] = p_ron
         remaining = p_safe * continuing
-        branches["continue_to_next_discard"] = remaining
-        if remaining and not draws:
+        branches["continue_to_leaf"] = remaining
+        if remaining and leaf_value is not None:
             terms += remaining * leaf_value
-        # 有界剪枝针对已构造好的近似分布。任何还未展开的子状态效用至多为 1.5。
-        prune = self.config.bounded_prune and not self.explain and self.objective == "rank"
-        for weight, draw in draws if remaining > 0 else ():
-            if prune and terms + 1.5 * remaining < incumbent - 1e-12:
-                self.pruned += 1
-                return ActionEstimate(action, terms + 1.5 * remaining, tuple(map(float, risk)),
-                                      float(p_ron), branches, True)
-            if self.nodes >= self.config.max_nodes or self.deadline is not None and perf_counter_ns() > self.deadline:
-                raise BudgetExpired
-            child = _next_view(pos, candidate, draw)
-            plan, _ = self.order(child, depth - 1)
-            mass = p_safe * continuing * weight
-            terms += mass * plan[0].value
-            remaining -= mass
         return ActionEstimate(action, float(terms), tuple(map(float, risk)), float(p_ron), branches)
 
 
 class PlanningDiscard(DiscardPolicy):
-    """以有限深度搜索为核心的全动作 ECHO 策略。
+    """以单步机会期望为核心的全动作 ECHO 策略。
 
     弃牌和追立先处理即时放铳。吃碰比较成立后的合法弃牌。
     其他非终局动作从动作后特征预测后续事件。
@@ -490,8 +371,6 @@ class PlanningDiscard(DiscardPolicy):
             view = TurnView.from_position(game, collapse_equivalent=False)
             self.last_plan = search.run(view)
             for entry in self.last_plan.actions:
-                if entry.pruned:
-                    continue
                 action = entry.action
                 value = entry.value / 1000 if self.objective == "points" else entry.value
                 if action in action_probabilities:
@@ -521,15 +400,14 @@ def load_planning_factory(checkpoint: str | Path, *, objective: str = "rank",
     return partial(PlanningDiscard, PlanningModel.load(checkpoint), config, objective)
 
 
-def load_echo_factory(checkpoint: str | Path, *, depth: int = 1, **search_options) -> Callable[[], PlanningDiscard]:
-    """加载按期望最终顺位决策的 ECHO，默认使用一层前瞻。"""
-    return load_planning_factory(checkpoint, depth=depth, objective="rank", **search_options)
+def load_echo_factory(checkpoint: str | Path, **search_options) -> Callable[[], PlanningDiscard]:
+    """加载按期望最终顺位进行单步决策的 ECHO。"""
+    return load_planning_factory(checkpoint, objective="rank", **search_options)
 
 
-def learned_post_riichi(checkpoint, *, depth: int = 1, budget_ms: float | None = 100.,
-                        objective: str = "rank"):
+def learned_post_riichi(checkpoint, *, objective: str = "rank", **search_options):
     """提供带 Greedy 回退的整场策略，用于通用对战入口。"""
     from opponents.baselines import PostRiichi
 
-    make = load_planning_factory(checkpoint, depth=depth, budget_ms=budget_ms, objective=objective)
+    make = load_planning_factory(checkpoint, objective=objective, **search_options)
     return PostRiichi(make())

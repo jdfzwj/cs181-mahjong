@@ -141,7 +141,7 @@ def interval(values, weights, clusters):
     return dict(delta=float(sums.sum() / mass.sum()), ci95=np.quantile(means, [.025, .975]).tolist())
 
 
-def timing(times, depths):
+def timing(times):
     return dict(decisions=len(times), p50_ms=float(np.median(times)) if times else None,
                 p95_ms=float(np.percentile(times, 95)) if times else None,
-                over_budget=sum(t > 100 for t in times), completed_depth=dict(depths))
+                over_budget=sum(t > 100 for t in times))

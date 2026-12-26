@@ -49,7 +49,7 @@ def inspect(view: TurnView, points: PlanningDiscard, rank: PlanningDiscard) -> d
             "rank_best": row.action == b.actions[0].action, "points_best": row.action == a.actions[0].action,
         })
     return {"scores": view.game.scores, "tenpai": b.p_tenpai, "choices": rows,
-            "depth": b.depth, "differs": a.actions[0].action != b.actions[0].action}
+            "differs": a.actions[0].action != b.actions[0].action}
 
 
 def choose_case(args, points, rank):
@@ -82,12 +82,11 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--games", type=int, default=4)
     parser.add_argument("--offset", type=int, default=0, help="测试分区的起始牌谱序号")
-    parser.add_argument("--depth", type=int, default=1)
     args = parser.parse_args()
     if args.output.exists() or args.games < 1 or args.offset < 0 or args.output.suffix != ".html":
         parser.error("需要一个新的 HTML 路径、正数场数和非负偏移")
     model = PlanningModel.load(args.model)
-    config = SearchConfig(depth=args.depth)
+    config = SearchConfig()
     points = PlanningDiscard(model, config, "points")
     rank = PlanningDiscard(model, config, "rank")
     number, record, item, actual = choose_case(args, points, rank)

@@ -6,7 +6,6 @@ play_match 只计时受测策略的 react 调用。对手打出立直宣言牌�
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Sequence
 from time import perf_counter_ns
 
@@ -22,8 +21,7 @@ class TimedPolicy:
         self.ms: list[float] = []
         self.post: list[dict | None] = []
         self.post_ms: list[float] = []
-        self.planned_depths: Counter = Counter()
-        self.search_nodes = self.search_pruned = 0
+        self.search_nodes = 0
         self.action_types: Counter[str] = Counter()
         self._current = None
 
@@ -53,9 +51,7 @@ class TimedPolicy:
             strategy = getattr(self.agent, "agent", None)
             plan = getattr(strategy, "last_plan", None)
             if plan is not None:
-                self.planned_depths[plan.depth] += 1
                 self.search_nodes += plan.nodes
-                self.search_pruned += plan.pruned
         return action
 
     def on_hand_end(self, seat: int, score: int) -> None:
@@ -78,6 +74,5 @@ def play_match(match: Match, agent: Policy, opponents: Sequence[Policy], *, hero
     match.play(agents)
     metrics = match_metrics(match, hero_seat, hero.ms, hero.post, start_score, hero.action_types)
     if detail:
-        metrics.update(post_ms=hero.post_ms, depths=dict(hero.planned_depths),
-                       nodes=hero.search_nodes, pruned=hero.search_pruned)
+        metrics.update(post_ms=hero.post_ms, nodes=hero.search_nodes)
     return metrics

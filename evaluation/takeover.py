@@ -15,7 +15,6 @@ class TakeoverSeat(MortalSeat):
         self.seat = seat
         self.active = False
         self.times = []
-        self.depths = []
         self.triggered = 0
         self.first_prefix = None
 
@@ -50,9 +49,6 @@ class TakeoverSeat(MortalSeat):
         self.times.append((perf_counter_ns() - begin) / 1e6)
         if action not in position.actions:
             raise ValueError("接管策略必须返回本家的合法动作")
-        plan = getattr(self.agent, "last_plan", None)
-        if plan:
-            self.depths.append(plan.depth)
         if isinstance(action, Discard) and action.riichi:
             self.teacher.declare(seat, act=False)
         return action

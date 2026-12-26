@@ -116,7 +116,7 @@ def policy_stats(rows, ranks, seeds):
         switch_groups=group_hands([hand for row in rows for hand in row["switch_details"]])
         if all("switch_details" in row for row in rows) else {},
         action_types=dict(action_types),
-        timing=timing([ms for row in rows for ms in row["switch_ms"]], {}),
+        timing=timing([ms for row in rows for ms in row["switch_ms"]]),
     )
 
 
