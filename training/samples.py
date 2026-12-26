@@ -176,7 +176,7 @@ def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
                 tenpai_rows.append((*threat.seat(seat), bool(_waits(env, seat))))
             view = TurnView.from_position(position)
             leaf_features = LeafFeatures(view, threat)
-            values = leaf_features.row(shown, full=True)
+            values = leaf_features.row(shown, full=True, extended=True)
             next_hand = (hand_index + 1) * 4 + player if has_following else -1
             leaf_rows.append((*values, *unknown_indices,
                               (record.result.scores[position.player] - position.scores[position.player]) / 1000,

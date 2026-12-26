@@ -10,7 +10,7 @@ from pathlib import Path
 from decision.events import ROLES
 from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS
 from decision.leaf import EVENTS
-from decision.model import PlanningModel, schema_v4
+from decision.model import PlanningModel, schema_v5
 from decision.predictors import load_predictor
 from replay.houou import ml_split
 
@@ -44,7 +44,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((root / "manifest.json").read_text())
     setup = dict(manifest=digest(root / "manifest.json"), source=json.loads((root / "config.json").read_text()),
-                 rounds=args.rounds, block_size=args.block_size, features=schema_v4(),
+                 rounds=args.rounds, block_size=args.block_size, features=schema_v5(),
                  top3=args.top3.name, top3_epochs=args.top3_action_epochs)
     if (out / "setup.json").exists() and json.loads((out / "setup.json").read_text()) != setup:
         parser.error("本次训练与已有缓存不同")
@@ -117,7 +117,7 @@ def main():
     report["models"]["pay"]["supported"] = values
     models["payment"] = dict(model=models.pop("pay"), values=BASE_POINTS, supported=values,
                              columns=len(BASE_PAYMENT_COLUMNS))
-    save(out / "planning.json.gz", dict(version=4, training=setup, features=schema_v4(), models=models))
+    save(out / "planning.json.gz", dict(version=5, training=setup, features=schema_v5(), models=models))
     if args.top3_action_epochs > 0:
         from .top3_action import fit as fit_top3_action
 

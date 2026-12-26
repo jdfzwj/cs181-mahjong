@@ -25,7 +25,13 @@ BASE = (
 )
 FEATURES = (*BASE, "ready_right", "ready_across", "ready_left")
 ACTION_CONTEXT = tuple(f"action_{name}" for name in ACTION_NAMES)
-FULL_FEATURES = (*BASE, *ACTION_CONTEXT, *FEATURES[-3:])
+LEGACY_FULL_FEATURES = (*BASE, *ACTION_CONTEXT, *FEATURES[-3:])
+ECHO_EXTRA_FEATURES = (
+    "post_menzen", "menzen_lost", "riichi_available", "concealed_tiles",
+    "safe_tiles_after", "safe_kinds_after", "common_safe_kinds", "safe_pair_kinds",
+    "safe_right", "safe_across", "safe_left", "chiitoi_shanten",
+)
+FULL_FEATURES = (*LEGACY_FULL_FEATURES, *ECHO_EXTRA_FEATURES)
 EVENTS = ("continue", "hero_win", "hero_deal_in", "opponent_tsumo", "opponent_ron", "draw", "abort")
 TABLE_COLUMNS = slice(BASE.index(RANK_FEATURES[0]), len(BASE))
 
@@ -113,7 +119,38 @@ class LeafFeatures:
         self.hand_values[action] = result
         return result
 
-    def row(self, action: Choice, *, full: bool = False):
+    def echo_row(self, action: Choice, hand: list[Tile], *, opened: bool) -> tuple:
+        """返回适用于所有 ECHO 主动动作的公开结构与防守特征。"""
+        riichi_seats = self.riichis
+        relative_seats = [(self.pos.player + offset) % 4 for offset in (1, 2, 3)]
+        safe_by_seat = tuple(
+            sum(self.threat.guaranteed_safe(seat, tile) for tile in hand) / 14
+            if seat in riichi_seats else 0.0
+            for seat in relative_seats
+        )
+        safe_kinds_by_seat = [
+            {tile.kind for tile in hand if self.threat.guaranteed_safe(seat, tile)}
+            for seat in riichi_seats
+        ]
+        common = set.intersection(*safe_kinds_by_seat) if safe_kinds_by_seat else set()
+        counts = Counter(tile.kind for tile in hand)
+        safe_pairs = sum(count >= 2 for kind, count in counts.items() if kind in common)
+        current_menzen = not any(m.native.opened for m in self.hero.melds)
+        chiitoi = 8
+        if current_menzen and not opened:
+            distinct = sum(count > 0 for count in counts.values())
+            pairs = sum(count >= 2 for count in counts.values())
+            chiitoi = 6 - pairs + max(0, 7 - distinct)
+        return (
+            int(not opened), int(current_menzen and opened),
+            int(any(isinstance(choice, Discard) and choice.riichi for choice in self.view.actions)),
+            len(hand) / 14, sum(safe_by_seat),
+            len(set().union(*(set(values) for values in safe_kinds_by_seat))) / 34
+            if safe_kinds_by_seat else 0.0,
+            len(common) / 34, safe_pairs / 7, *safe_by_seat, chiitoi,
+        )
+
+    def row(self, action: Choice, *, full: bool = False, extended: bool = False):
         c = self.view.describe(action) if isinstance(action, Discard) else self.native_candidate(action)
         hand = self.hand_value(action)
         pos, hero = self.pos, self.hero
@@ -157,12 +194,15 @@ class LeafFeatures:
         )
         if full:
             kind = action_name(action)
-            return (*row, *(kind == name for name in ACTION_NAMES))
+            row = (*row, *(kind == name for name in ACTION_NAMES))
+        if extended:
+            row = (*row, *self.echo_row(action, c.hand, opened=opened))
         return row
 
-    def matrix(self, actions, ready, *, full: bool = False):
+    def matrix(self, actions, ready, *, full: bool = False, extended: bool = False):
         chances = tuple(ready[(self.pos.player + j) % 4] for j in range(1, 4))
-        return np.asarray([(*self.row(a, full=full), *chances) for a in actions], dtype=np.float32)
+        return np.asarray([(*self.row(a, full=full, extended=extended), *chances) for a in actions],
+                          dtype=np.float32)
 
 
 @dataclass(frozen=True)
@@ -170,6 +210,7 @@ class LeafModel:
     points: Predictor
     rank: Predictor
     event: Predictor
+    extended: bool = False
 
     def values(self, x, objective, current):
         if objective == "points":

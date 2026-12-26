@@ -10,7 +10,8 @@ from pathlib import Path
 from .events import EventModel
 from .actions import ACTION_COLUMNS, LEGACY_ACTION_COLUMNS
 from .events import ROLES
-from .leaf import LeafModel, RankResidual, FEATURES, FULL_FEATURES, EVENTS
+from .leaf import (LEGACY_FULL_FEATURES, LeafModel, RankResidual, FEATURES,
+                   FULL_FEATURES, EVENTS)
 from .payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_COLUMNS, BasePaymentModel, PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
@@ -41,12 +42,12 @@ class PlanningModel:
     def load(cls, path: str | Path) -> PlanningModel:
         with open_model(Path(path), "rt") as stream:
             data = json.load(stream)
-        if data["version"] == 4:
-            if data["features"] != schema_v4():
-                raise ValueError("全动作模型特征定义不一致")
+        if data["version"] == 5:
+            if data["features"] != schema_v5():
+                raise ValueError("ECHO v5 特征定义不一致")
             models = data["models"]
             rank = load_predictor(models["rank"], len(RANK_FEATURES), 4)
-            leaf_value = load_leaf_value(models["value"], rank)
+            leaf_value = load_leaf_value(models["value"], rank, len(FULL_FEATURES))
             return cls(
                 ThreatModel(load_predictor(models["tenpai"], len(SEAT_FEATURES), 2),
                             load_predictor(models["ron"], len(DANGER_FEATURES), 2)),
@@ -54,10 +55,29 @@ class PlanningModel:
                 None,
                 LeafModel(load_predictor(models["points"], len(FULL_FEATURES)),
                           leaf_value,
-                          load_predictor(models["event"], len(FULL_FEATURES), len(EVENTS))),
+                          load_predictor(models["event"], len(FULL_FEATURES), len(EVENTS)),
+                          extended=True),
                 None,
                 BasePaymentModel.load(models["payment"]),
                 load_predictor(models["roles"], len(FULL_FEATURES) + len(EVENTS) - 1, len(ROLES)),
+            )
+        if data["version"] == 4:
+            if data["features"] != schema_v4():
+                raise ValueError("全动作 v4 模型特征定义不一致")
+            models = data["models"]
+            rank = load_predictor(models["rank"], len(RANK_FEATURES), 4)
+            leaf_value = load_leaf_value(models["value"], rank, len(LEGACY_FULL_FEATURES))
+            return cls(
+                ThreatModel(load_predictor(models["tenpai"], len(SEAT_FEATURES), 2),
+                            load_predictor(models["ron"], len(DANGER_FEATURES), 2)),
+                rank,
+                None,
+                LeafModel(load_predictor(models["points"], len(LEGACY_FULL_FEATURES)),
+                          leaf_value,
+                          load_predictor(models["event"], len(LEGACY_FULL_FEATURES), len(EVENTS))),
+                None,
+                BasePaymentModel.load(models["payment"]),
+                load_predictor(models["roles"], len(LEGACY_FULL_FEATURES) + len(EVENTS) - 1, len(ROLES)),
             )
         if data["version"] in (2, 3):
             expected = schema_v2() if data["version"] == 2 else schema_v3()
@@ -89,11 +109,12 @@ class PlanningModel:
         )
 
 
-def load_leaf_value(payload: dict, rank: Predictor) -> Predictor:
+def load_leaf_value(payload: dict, rank: Predictor, width: int | None = None) -> Predictor:
+    width = len(FULL_FEATURES) if width is None else width
     if payload["kind"] == "rank_residual":
-        correction = load_predictor(payload["data"]["correction"], len(FULL_FEATURES))
+        correction = load_predictor(payload["data"]["correction"], width)
         return RankResidual(rank, correction)
-    return load_predictor(payload, len(FULL_FEATURES))
+    return load_predictor(payload, width)
 
 
 def schema_v2():
@@ -105,6 +126,12 @@ def schema_v3():
 
 
 def schema_v4():
+    return {**schema_v2(), "leaf": list(LEGACY_FULL_FEATURES), "action": list(ACTION_COLUMNS),
+            "payment": list(BASE_PAYMENT_COLUMNS),
+            "base_points": list(BASE_POINTS), "roles": [list(role) for role in ROLES]}
+
+
+def schema_v5():
     return {**schema_v2(), "leaf": list(FULL_FEATURES), "action": list(ACTION_COLUMNS),
             "payment": list(BASE_PAYMENT_COLUMNS),
             "base_points": list(BASE_POINTS), "roles": [list(role) for role in ROLES]}

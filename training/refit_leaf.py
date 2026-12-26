@@ -4,8 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from decision.leaf import RankResidual
-from decision.model import load_leaf_value, open_model, schema_v4
+from decision.leaf import LEGACY_FULL_FEATURES, FULL_FEATURES, RankResidual
+from decision.model import load_leaf_value, open_model, schema_v4, schema_v5
 from decision.predictors import load_predictor
 from decision.value import RANK_FEATURES
 
@@ -39,7 +39,8 @@ def main():
 
     with open_model(args.checkpoint, "rt") as stream:
         weight = json.load(stream)
-    if weight["version"] != 4 or weight["features"] != schema_v4():
+    schemas = {4: (schema_v4, len(LEGACY_FULL_FEATURES)), 5: (schema_v5, len(FULL_FEATURES))}
+    if weight["version"] not in schemas or weight["features"] != schemas[weight["version"]][0]():
         parser.error("需要全动作 ECHO 权重")
     models = weight["models"]
     baseline = models["value"]
@@ -65,7 +66,8 @@ def main():
     candidate = dict(kind="rank_residual", data=dict(correction=correction))
     baseline_name = "previous_residual" if baseline["kind"] == "rank_residual" else "direct"
     candidates = {baseline_name: baseline, "residual": candidate}
-    predictors = {name: load_leaf_value(payload, rank) for name, payload in candidates.items()}
+    width = schemas[weight["version"]][1]
+    predictors = {name: load_leaf_value(payload, rank, width) for name, payload in candidates.items()}
     validation = {name: measure(val, "value", predictor, None) for name, predictor in predictors.items()}
     best = min(validation, key=lambda name: validation[name]["rmse"])
     print("validation", validation, flush=True)

@@ -128,7 +128,7 @@ def main():
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=13, revision=REVISION, inputs={p.name: digest(p) for p in files},
+    config = dict(version=14, revision=REVISION, inputs={p.name: digest(p) for p in files},
                   features={"leaf": FULL_FEATURES, "action": ACTION_COLUMNS,
                             "top3_action": TOP3_ACTION_COLUMNS,
                             "payment": BASE_PAYMENT_COLUMNS,

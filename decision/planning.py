@@ -50,6 +50,7 @@ class ActionEstimate:
     by_seat: tuple[float, ...]
     deal_in: float
     branches: dict[str, float]
+    points_value: float | None = None
 
 
 @dataclass
@@ -79,6 +80,11 @@ class _Search:
         self.player, self.explain = player, explain
         self.outcomes = outcomes
         self.evaluate = outcomes.evaluate if outcomes is not None else OutcomeValue(model.rank, objective, player)
+        self.outcomes_points = None
+        self.evaluate_points = None
+        if outcomes is not None and objective == "rank":
+            self.evaluate_points = OutcomeValue(model.rank, "points", player)
+            self.outcomes_points = LearnedOutcomes(outcomes.model, self.evaluate_points)
         self.nodes = 0
         self._predictions = {}
         self._ron_scores: dict[tuple[Table, int, bool], list] = {}
@@ -98,23 +104,29 @@ class _Search:
             tiles = [view.describe(action).tile for action in view.actions]
             ready, risk = self.model.threat.estimate(pos, tiles)
             leaf = self.model.leaf
-            values = events = [None] * len(tiles)
+            values = point_values = events = [None] * len(tiles)
             expand = self.model.roles is not None
             if leaf is not None:
-                x = LeafFeatures(view).matrix(view.actions, ready, full=self.model.roles is not None)
+                x = LeafFeatures(view).matrix(
+                    view.actions, ready, full=self.model.roles is not None,
+                    extended=leaf.extended,
+                )
                 values = leaf.values(x, self.objective, table.scores[self.player])
+                if self.outcomes_points is not None:
+                    point_values = leaf.values(x, "points", table.scores[self.player])
                 if expand:
                     events = self.forecast(x)
-            learned = (self.learned_scores(pos, view.actions, values, events, risk, tiles)
+            learned = (self.learned_scores(pos, view.actions, values, events, risk, tiles, point_values)
                        if self.outcomes is not None else [None] * len(tiles))
-            predictions = zip(risk, values, events, learned, strict=True)
+            predictions = zip(risk, values, point_values, events, learned, strict=True)
             self._predictions[view] = ready, dict(zip(view.actions, predictions, strict=True))
         ready, data = self._predictions[view]
         estimates = []
         for action in ordered:
-            probs, leaf_value, events, learned = data[action]
+            probs, leaf_value, point_leaf, events, learned = data[action]
             self.nodes += 1
-            node = self.assess(view, table, accepted, action, tuple(probs), leaf_value, events, learned)
+            node = self.assess(view, table, accepted, action, tuple(probs), leaf_value,
+                               point_leaf, events, learned)
             if abs(sum(node.branches.values()) - 1) > 1e-7 or min(node.branches.values()) < -1e-8:
                 raise RuntimeError("机会节点概率不守恒")
             if self.objective == "rank" and not -1.500001 <= node.value <= 1.500001:
@@ -136,8 +148,8 @@ class _Search:
         roles = self.model.roles.predict(features).reshape(len(rows), len(categories), len(ROLES))
         return list(zip(chances, roles, strict=True))
 
-    def learned_scores(self, pos, actions, leaves, forecasts, risks=None, tiles=None):
-        """收集整组候选的结算请求，再计算各动作的期望效用。"""
+    def _learned_scores_for(self, pos, actions, leaves, forecasts, risks, tiles, outcomes):
+        """使用一个结算效用目标计算所有候选动作的期望值。"""
         immediate, terminal = [], []
         relative_seats = [(pos.player + offset) % 4 for offset in (1, 2, 3)]
         for i, (action, forecast, leaf) in enumerate(zip(actions, forecasts, leaves, strict=True)):
@@ -175,14 +187,24 @@ class _Search:
 
         requests = [result for group in immediate for _, result in group]
         requests.extend(result for rows, _ in terminal for _, result in rows)
-        outcomes = self.outcomes.values(pos, Table.from_position(pos), _accepted(pos), requests)
+        values = outcomes.values(pos, Table.from_position(pos), _accepted(pos), requests)
         estimates = []
         for now, (later, fallback), (probabilities, _) in zip(immediate, terminal, forecasts, strict=True):
             scores = {name: float(p) for name, p in zip(EVENTS[1:], probabilities[1:], strict=True)}
-            estimates.append((sum(p * outcomes[result] for p, result in now),
+            estimates.append((sum(p * values[result] for p, result in now),
                               float(probabilities[0]),
-                              float(fallback + sum(p * outcomes[result] for p, result in later)), scores))
+                              float(fallback + sum(p * values[result] for p, result in later)), scores))
         return estimates
+
+    def learned_scores(self, pos, actions, leaves, forecasts, risks=None, tiles=None, point_leaves=None):
+        """收集整组候选的结算请求，再计算顺位和点数期望效用。"""
+        rank = self._learned_scores_for(pos, actions, leaves, forecasts, risks, tiles, self.outcomes)
+        if self.outcomes_points is None or point_leaves is None:
+            return rank
+        points = self._learned_scores_for(
+            pos, actions, point_leaves, forecasts, risks, tiles, self.outcomes_points,
+        )
+        return list(zip(rank, points, strict=True))
 
     def _ron_matrix(self, pos: Position, table: Table, accepted: int, declare: bool) -> list:
         key = table, accepted, declare
@@ -233,15 +255,27 @@ class _Search:
         return result
 
     def assess(self, view: TurnView, table: Table, accepted: int, action: Discard, risk: tuple,
-               leaf_value, transition, learned) -> ActionEstimate:
+               leaf_value, point_leaf, transition, learned) -> ActionEstimate:
         pos = view.game
         hero = self.player
         candidate = view.describe(action)
         seats = [seat for seat in range(4) if seat != hero]
         p_safe = (1 - risk[seats[0]]) * (1 - risk[seats[1]]) * (1 - risk[seats[2]])
         p_ron = 1 - p_safe
+        point_value = None
         if learned is not None:
+            if self.outcomes_points is not None:
+                learned, point_learned = learned
+            else:
+                point_learned = None
             terms, continuing, safe_value, events = learned
+            if point_learned is not None:
+                point_terms, point_continuing, point_safe_value, _ = point_learned
+                point_terms += p_safe * point_safe_value
+                point_remaining = p_safe * point_continuing
+                if point_remaining and point_leaf is not None:
+                    point_terms += point_remaining * point_leaf
+                point_value = float(point_terms)
         else:
             terms = 0.
             for winners, value in self._ron_matrix(pos, table, accepted, False):
@@ -262,7 +296,8 @@ class _Search:
         branches["continue_to_leaf"] = remaining
         if remaining and leaf_value is not None:
             terms += remaining * leaf_value
-        return ActionEstimate(action, float(terms), tuple(map(float, risk)), float(p_ron), branches)
+        return ActionEstimate(action, float(terms), tuple(map(float, risk)), float(p_ron), branches,
+                              point_value)
 
 
 class PlanningDiscard(DiscardPolicy):
@@ -290,17 +325,30 @@ class PlanningDiscard(DiscardPolicy):
     def plan(self, view: TurnView, *, explain: bool = False) -> Plan:
         return self._search(view.game, explain=explain).run(view)
 
-    def _native_values(self, game: Position, actions: list[Action], search: _Search) -> dict[Action, float]:
+    def _point_weight(self, game: Position) -> float:
+        if self.objective != "rank":
+            return 0.0
+        return 2e-6 * 0.75 ** min(game.kyoku, 8)
+
+    def _combined_value(self, game: Position, rank: float, points: float | None) -> float:
+        return float(rank if points is None else rank + self._point_weight(game) * points)
+
+    def _native_values(self, game: Position, actions: list[Action], search: _Search
+                       ) -> dict[Action, tuple[float, float | None]]:
         estimates = {}
         learned = []
         for action in actions:
             kind = action.action_type
             if kind in TERMINAL_ACTIONS:
-                estimates[action] = self._terminal_value(game, action, search.evaluate)
+                estimates[action] = self._terminal_values(game, action, search)
             elif self.config.call_lookahead and search.outcomes is not None and kind in (ActionType.CHI, ActionType.PON):
                 called = TurnView.from_position(after_call(game, action))
                 # 副露和必选的随手弃牌属于同一次前瞻，不经过对手摸牌。
-                estimates[action] = search.run(called).actions[0].value
+                plan = search.run(called)
+                entry = max(plan.actions, key=lambda row: self._combined_value(
+                    called.game, row.value, row.points_value,
+                ))
+                estimates[action] = entry.value, entry.points_value
             else:
                 learned.append(action)
         if not learned:
@@ -310,19 +358,45 @@ class PlanningDiscard(DiscardPolicy):
         if self.model.leaf is None:
             base = search.evaluate.current(table)
             scale = 10 if self.objective == "points" else 0.01
-            estimates.update({action: base + scale * native_action_score(game, action)
+            estimates.update({action: (base + scale * native_action_score(game, action), None)
                               for action in learned})
         else:
             view = TurnView.from_position(game)
             leaf = LeafFeatures(view)
-            rows = leaf.matrix(learned, self.model.threat.ready(game), full=search.outcomes is not None)
+            rows = leaf.matrix(
+                learned, self.model.threat.ready(game), full=search.outcomes is not None,
+                extended=self.model.leaf.extended,
+            )
             values = self.model.leaf.values(rows, self.objective, table.scores[game.player])
+            point_values = (
+                self.model.leaf.values(rows, "points", table.scores[game.player])
+                if search.outcomes_points is not None else [None] * len(learned)
+            )
             if search.outcomes is not None:
-                transitions = search.learned_scores(game, learned, values, search.forecast(rows))
-                values = [terminal + continuing * value
-                          for value, (_, continuing, terminal, _) in zip(values, transitions, strict=True)]
-            estimates.update(zip(learned, map(float, values), strict=True))
+                transitions = search.learned_scores(
+                    game, learned, values, search.forecast(rows), point_leaves=point_values,
+                )
+                if search.outcomes_points is not None:
+                    rank_values, point_values = [], []
+                    for rank_leaf, point_leaf, transition in zip(values, point_values, transitions, strict=True):
+                        rank_transition, point_transition = transition
+                        _, continuing, terminal, _ = rank_transition
+                        _, point_continuing, point_terminal, _ = point_transition
+                        rank_values.append(terminal + continuing * rank_leaf)
+                        point_values.append(point_terminal + point_continuing * point_leaf)
+                    values = rank_values
+                else:
+                    values = [terminal + continuing * value
+                              for value, (_, continuing, terminal, _) in zip(values, transitions, strict=True)]
+            estimates.update({action: (float(rank), None if points is None else float(points))
+                              for action, rank, points in zip(learned, values, point_values, strict=True)})
         return estimates
+
+    def _terminal_values(self, game: Position, action: Action, search: _Search) -> tuple[float, float | None]:
+        rank = self._terminal_value(game, action, search.evaluate)
+        points = (self._terminal_value(game, action, search.evaluate_points)
+                  if search.evaluate_points is not None else None)
+        return rank, points
 
     def _terminal_value(self, game: Position, action: Action, evaluate: OutcomeValue) -> float:
         table = Table.from_position(game)
@@ -372,17 +446,20 @@ class PlanningDiscard(DiscardPolicy):
             self.last_plan = search.run(view)
             for entry in self.last_plan.actions:
                 action = entry.action
-                value = entry.value / 1000 if self.objective == "points" else entry.value
+                value = (entry.value / 1000 if self.objective == "points" else
+                         self._combined_value(game, entry.value, entry.points_value))
                 if action in action_probabilities:
                     value += 0.025 * action_probabilities[action]
                 estimates.append((value, 1, action))
         if native:
             values = self._native_values(game, native, search)
             for action in native:
-                value = values[action] / 1000 if self.objective == "points" else values[action]
+                rank_value, points_value = values[action]
+                value = (rank_value / 1000 if self.objective == "points" else
+                         self._combined_value(game, rank_value, points_value))
                 if action.action_type not in TERMINAL_ACTIONS:
                     value += 0.025 * action_probabilities.get(action, 0.)
-                estimates.append((float(np.clip(value, -1.5, 1.5)) if self.objective == "rank" else value, 0, action))
+                estimates.append((float(value), 0, action))
         if not estimates:
             return None
         # 同效用时保留弃牌，弃牌之间沿用搜索的牌效排序。
@@ -390,7 +467,9 @@ class PlanningDiscard(DiscardPolicy):
 
     def choose(self, view: TurnView) -> Discard:
         self.last_plan = self.plan(view)
-        return self.last_plan.actions[0].action
+        entry = max(self.last_plan.actions,
+                    key=lambda row: self._combined_value(view.game, row.value, row.points_value))
+        return entry.action
 
 
 def load_planning_factory(checkpoint: str | Path, *, objective: str = "rank",

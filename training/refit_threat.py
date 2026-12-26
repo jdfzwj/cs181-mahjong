@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from decision.model import PlanningModel, open_model, schema_v4
+from decision.model import PlanningModel, open_model, schema_v4, schema_v5
 from decision.predictors import load_predictor
 from decision.threat import DANGER_FEATURES
 
@@ -79,7 +79,8 @@ def main():
 
     with open_model(args.checkpoint, "rt") as stream:
         weight = json.load(stream)
-    if weight["version"] != 4 or weight["features"] != schema_v4():
+    schemas = {4: schema_v4, 5: schema_v5}
+    if weight["version"] not in schemas or weight["features"] != schemas[weight["version"]]():
         parser.error("需要全动作 ECHO 权重")
     manifest = json.loads((args.input / "manifest.json").read_text())
     train, val, holdout = ([args.input / path for path in manifest if path.startswith(part + "-")]
