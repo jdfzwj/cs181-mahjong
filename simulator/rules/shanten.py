@@ -30,6 +30,8 @@ def shanten_with_melds(hand, fixed_melds: int) -> int:
         tiles = [Tile(tile) for tile in hand] if hand and isinstance(hand[0], int) else hand
         counts = tuple(counts_of(tiles))
     maximum_concealed = 14 - 3 * fixed_melds
+    if maximum_concealed - 1 <= sum(counts) <= maximum_concealed:
+        return _distance(counts)
     if sum(counts) > maximum_concealed:
         return min(
             shanten_with_melds(_remove(counts, kind), fixed_melds)

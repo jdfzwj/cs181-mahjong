@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass, field
 
 from riichienv import Action, ActionType, Meld, Observation, check_riichi_candidates
+from riichienv.convert import mjai_to_tid
 
 from simulator.rules.tiles import Tile
 
@@ -127,12 +128,15 @@ class Position:
                 parsed = event if isinstance(event, dict) else json.loads(event)
                 if parsed["type"] in ("dahai", "kakan", "ankan"):
                     pending_actor = parsed["actor"]
+                    if parsed["type"] != "dahai":
+                        pending_tile = Tile(mjai_to_tid(parsed.get("pai") or parsed["consumed"][0]))
                     break
         if responding and pending_tile is None:
             ron = next((action for action in actions
                         if isinstance(action, Action) and action.action_type == ActionType.RON), None)
             if ron is not None and ron.tile is not None:
                 pending_tile = Tile(ron.tile)
+                pending_actor = ron.target if pending_actor is None else pending_actor
         return cls(
             obs.player_id, hands, obs.scores, obs.oya, 4 * obs.round_wind + obs.kyoku_index,
             obs.honba, obs.riichi_sticks, [Tile(t) for t in obs.dora_indicators],

@@ -11,9 +11,9 @@
 | Top3 | Mortal + Top3 + Greedy | 96 |
 | Greedy | Mortal + Top3 + Greedy | 96 |
 
-四组使用同一批 24 个种子（`181908001–181908024`），每个种子轮换本家四席。同一种子和席位下，四种本家策略遇到的对手顺序相同。每个本家席位分别把三名对手的六种相对次序各安排四次。作为对手时，Top3 与 Greedy 也接收完整合法动作。Top3 优先使用完整动作模型，缺少该权重时使用统一牌效回退。Greedy 使用向听、有效进张和安全度对弃牌与原生动作排序。
+四组使用同一批 24 个种子（`181908001–181908024`），每个种子轮换本家四席。同一种子和席位下，四种本家策略遇到的对手顺序相同。每个本家席位分别把三名对手的六种相对次序各安排四次。作为对手时，Top3 与 Greedy 也接收完整合法动作。策略验证加载 Top3 原弃牌网络与全动作权重。Greedy 使用向听、有效进张和安全度评价弃牌、鸣牌与跳过。
 
-所有半庄均纳入统计，包括未触发接管的场次。主指标为平均最终顺位，并报告 ECHO 相对三个对照的配对顺位差。95% 区间按种子重抽样，同一种子的四席一起抽取。辅报四位率、平均终局点数、和牌率、放铳率、接管率、动作类型分布及本家决策延迟 P50/P95。Mortal 的延迟包含会话和批推理等待。后续比较权重版本时，沿用同一组种子和座位安排，分别写入各自的结果目录。
+所有半庄均纳入统计，包括未触发接管的场次。同一种子和席位逐事件检查首次接管前的公开历史。主指标为平均最终顺位，并报告 ECHO 相对三个对照的配对顺位差。95% 区间按种子重抽样，同一种子的四席一起抽取。辅报四位率、平均终局点数、整场与接管小局的和牌率和放铳率、动作类型分布及本家决策延迟 P50/P95。Mortal 的延迟包含会话和批推理等待。
 
 ## 历史四阵容对照
 
@@ -58,13 +58,24 @@ Rank-D1 每组接管约 44% 的小局，决策 P95 在 4.66 至 6.12 毫秒之�
 
 在 WSL 通过 `--policy-loader` 传入自训策略加载器。评估进程各加载一次权重，加载器接受 `--checkpoint` 和可选的 `--policy-options`，并返回无参工厂。工厂为每场创建一个实现 `react(position)` 的策略实例。接管时策略收到本家可见局面与完整合法动作。`Discard(uid, riichi=True)` 仍是研究层把立直宣言和宣言牌合并后的联合动作，吃、碰、杠、和牌、流局和跳过保留 RiichiEnv 原生动作。
 
-ECHO 使用一层前瞻，以期望最终顺位为目标。以下命令加载首轮权重，验证后续版本时可替换权重和输出目录。上轮逐场结果位于 `data/lineups-r1/`。
+ECHO 使用一层前瞻，以期望最终顺位为目标。概率节点先处理立即放铳，再预测下次本家决策前的小局结算。局末枚举学习得到的基本点档位，按规则结算四家点数，并对每个可达的下一局预测顺位。尚可继续的分支在截断时使用局中价值。已知本家的和牌牌形用规则计算，隐藏的里宝牌保留为条件支付分布。
+
+在 WSL 抽取完整半庄分区并训练。调参集用于模型选择，留出集用于预测质量报告。
+
+```bash
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1
+.venv/bin/python -m training.extract --parquet data/houou-6k --output data/full-action/features --workers 20 --batch 32
+.venv/bin/python -m training.fit --input data/full-action/features --output data/full-action/model \
+  --top3 data/models/top3-70e11de.pt --top3-action-device cuda
+```
+
+固定混合桌通过以下入口运行，单种子冒烟可用 `--seeds 1` 写入单独目录。历史四阵容的逐场结果位于 `data/lineups-r1/`。
 
 ```bash
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
   CS181_FOREST=data/forest.so .venv/bin/python -m evaluation.lineups \
   --policy-loader decision.planning:load_echo_factory \
-  --checkpoint data/r1-fit/planning.json.gz \
-  --top3-actions data/r1-fit/top3-action.json.gz \
-  --root data/validation-mixed/echo-r1
+  --checkpoint data/full-action/model/planning.json.gz \
+  --top3-actions data/full-action/model/top3-action.json.gz \
+  --root data/validation-mixed/full-action
 ```

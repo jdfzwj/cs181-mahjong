@@ -27,16 +27,17 @@ def paired_game(teacher, seed, make):
     base = Match(seed=seed, rule=GameRule.default_tenhou())
     base.play([MortalSeat(base, teacher) for _ in range(4)])
     ranks = base.env.ranks()
+    prefix = base.public_trace()
     rows = []
     for seat in range(4):
         teacher.open()
         match = Match(seed=seed, rule=GameRule.default_tenhou())
-        hero = TakeoverSeat(match, teacher, make())
+        hero = TakeoverSeat(match, teacher, make(), seat=seat)
         row = play_match(match, hero, [MortalSeat(match, teacher) for _ in range(3)], hero_seat=seat)
         if hero.first_prefix is not None:
-            if base.env.mjai_log[:len(hero.first_prefix)] != hero.first_prefix:
+            if prefix[:len(hero.first_prefix)] != hero.first_prefix:
                 raise RuntimeError(f"接管前两组未对齐 {seed=} {seat=}")
-        elif match.env.mjai_log != base.env.mjai_log:
+        elif match.public_trace() != prefix:
             raise RuntimeError("未接管场次与四家 Mortal 对局不一致")
         rows.append({**row, "seed": seed, "control_rank": ranks[seat], "control_score": base.scores[seat],
                      "takeover_hands": hero.triggered, "takeover_ms": hero.times, "depths": hero.depths})

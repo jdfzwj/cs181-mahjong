@@ -119,11 +119,7 @@ class ThreatModel:
         """返回绝对座次排列的听牌概率和候选牌 × 座次的可荣和概率。"""
         features = ThreatFeatures(pos)
         seats = [seat for seat in range(4) if seat != pos.player]
-        unknown = [seat for seat in seats if not pos.players[seat].riichi]
-        ready = np.zeros(4)
-        ready[[seat for seat in seats if pos.players[seat].riichi]] = 1
-        if unknown:
-            ready[unknown] = self.tenpai.predict([features.seat(seat) for seat in unknown])[:, 1]
+        ready = self.ready(pos, features)
         indices = [(i, seat) for i, tile in enumerate(tiles) for seat in seats
                    if not features.guaranteed_safe(seat, tile)]
         probabilities = np.zeros((len(tiles), 4))
@@ -133,3 +129,13 @@ class ThreatModel:
             i, seat = zip(*indices)
             probabilities[i, seat] = ready[list(seat)] * conditional
         return ready, probabilities
+
+    def ready(self, pos: Position, features: ThreatFeatures | None = None) -> np.ndarray:
+        features = features or ThreatFeatures(pos)
+        seats = [seat for seat in range(4) if seat != pos.player]
+        unknown = [seat for seat in seats if not pos.players[seat].riichi]
+        ready = np.zeros(4)
+        ready[[seat for seat in seats if pos.players[seat].riichi]] = 1
+        if unknown:
+            ready[unknown] = self.tenpai.predict([features.seat(seat) for seat in unknown])[:, 1]
+        return ready

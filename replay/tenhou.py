@@ -163,18 +163,20 @@ def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) 
     if not candidates and kind == "none":
         candidates = [choice for choice in choices if isinstance(choice, Action)
                       and choice.action_type == ActionType.PASS]
+    if not candidates and kind == "ryukyoku":
+        candidates = [choice for choice in choices if isinstance(choice, Action)
+                      and choice.action_type == ActionType.KYUSHU_KYUHAI]
     return candidates[0] if candidates else None
 
 
 def replay_actions_before_events[T](
-    events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, dict, int], T | None],
+    events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, dict, int, bool], T | None],
     *, active_only: bool = False,
 ) -> list[T]:
     """在每个可行动事件前提取完整合法动作集合和真实动作。
 
-    牌谱没有显式记录“未鸣牌”的跳过动作，因此只有 MJAI 中出现的 none、
-    chi、pon、杠、hora、ryukyoku 和 dahai 会产生样本。实际训练时每行仍保留
-    当前窗口的全部合法候选，标签只标记一个真实选择。
+    无人截断响应且牌谱继续摸牌时，可确定有响应机会的玩家选择了跳过。
+    有人鸣牌或和牌时，只标记可观测到的选择。
     """
     env = RiichiEnv(game_mode="4p-red-half", rule=GameRule.default_tenhou())
     env.apply_event({"type": "start_game"})
@@ -184,45 +186,71 @@ def replay_actions_before_events[T](
     active_seats = set()
     action_events = {"dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "kita",
                      "hora", "ryukyoku", "none"}
+
+    def collect_choice(obs, event, index):
+        actor = obs.player_id
+        if history.accepted.bit_count() == 1 and not history.accepted & (1 << actor):
+            active_seats.add(actor)
+        # 局外的和牌也提供支付标签。
+        if active_only and actor not in active_seats and event["type"] != "hora":
+            return
+        choices = list(choice_map_from_observation(env, obs))
+        shown = _choice_for_event(choices, event, pending)
+        if shown is None:
+            if event["type"] != "none":
+                raise ParseError(f"完整动作不在合法候选中 {event}")
+            return
+        if len(choices) == 1 and event["type"] == "none":
+            return
+        position = Position.from_observation(obs, len(env.wall) - 14, choices, history)
+        row = collect(env, position, choices, shown, event, index, actor in active_seats)
+        if row is not None:
+            out.append(row)
+
     for index, event in enumerate(events):
         kind = event["type"]
         if kind == "reach":
             pending = event
             continue
-        if kind in ("hora", "ryukyoku") and not event.get("actor") is not None:
-            # 终局事件没有行动者时无法构造本家可见候选，直接交给引擎收尾。
-            env.apply_event(event)
+        if kind == "hora":
+            # 多家荣和共用同一响应窗口。结算第一家前保留其他赢家的观测。
+            for j in range(index, len(events)):
+                win = events[j]
+                if win["type"] != "hora":
+                    break
+                collect_choice(env.get_observation(win["actor"]), win, j)
+            break
+        if kind == "ryukyoku" and event.get("actor") is None:
+            if str(event.get("reason", "")).lower() in ("kyushukyuhai", "kyushu_kyuhai"):
+                actor = env.current_player
+                collect_choice(env.get_observation(actor), {**event, "actor": actor}, index)
             break
         if kind in action_events:
             actor = event.get("actor")
-            if active_only and actor is not None and actor not in active_seats:
-                if (history.accepted.bit_count() == 1
-                        and not history.accepted & (1 << actor)):
-                    active_seats.add(actor)
-            collect_actor = actor is not None and (not active_only or actor in active_seats)
-            if collect_actor:
-                obs = env.get_observation(actor)
-                mapping = choice_map_from_observation(env, obs)
-                choices = list(mapping)
-                position = Position.from_observation(obs, len(env.wall) - 14, choices, history)
-                shown = _choice_for_event(choices, event, pending)
-                if shown is not None:
-                    row = collect(env, position, choices, shown, event, index)
-                    if row is not None:
-                        out.append(row)
-                elif kind not in ("none",):
-                    # 牌谱动作不在引擎候选中时，保留原函数的“整局丢弃”语义。
-                    raise ParseError(f"完整动作不在合法候选中 {event}")
+            if actor is not None:
+                collect_choice(env.get_observation(actor), event, index)
         if pending:
             if kind == "dahai" and pending.get("actor") == event.get("actor"):
                 env.apply_event(pending)
+                history = history.advance((pending,))
                 pending = None
             elif kind != "dahai":
                 raise ParseError("立直和宣言牌座位不符")
         env.apply_event(event)
         history = history.advance((event,))
-        if kind in ("hora", "ryukyoku"):
+        if kind == "ryukyoku":
             break
+        if kind not in ("dahai", "ankan", "kakan") or not env.active_players:
+            continue
+        following = next((item["type"] for item in events[index + 1:]
+                          if item["type"] not in ("dora", "reach_accepted")), None)
+        for actor in env.active_players:
+            if actor == event["actor"]:
+                continue
+            if history.accepted.bit_count() == 1 and not history.accepted & (1 << actor):
+                active_seats.add(actor)
+            if following == "tsumo" and history.accepted & ~(1 << actor):
+                collect_choice(env.get_observation(actor), {"type": "none", "actor": actor}, index)
     if pending:
         raise ParseError("缺少立直宣言牌")
     return out

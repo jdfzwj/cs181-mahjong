@@ -18,6 +18,35 @@ from .state import Candidate
 
 WALL_BANDS = (8, 19, 34, 49)
 UKEIRE_BANDS = (4, 10)
+ROLES = (*((mask, -1) for mask in range(16)),
+         *((mask, payer) for payer in range(4) for mask in range(1, 16)
+           if not mask & (1 << payer) and mask.bit_count() <= 2))
+
+
+def role_features(features, event: int) -> tuple:
+    from .leaf import EVENTS
+
+    return (*features, *(event == i for i in range(1, len(EVENTS))))
+
+
+def role_allowed(event: str, mask: int, payer: int) -> bool:
+    if event == "draw":
+        return payer == -1
+    if event == "opponent_tsumo":
+        return payer == -1 and mask.bit_count() == 1 and mask != 1
+    if event == "opponent_ron":
+        return payer > 0 and mask > 0 and not mask & 1
+    if event == "hero_deal_in":
+        return payer == 0 and mask > 0
+    return bool(mask & 1) and (payer > 0 or mask == 1 and payer == -1)
+
+
+def draw_payment(mask: int, dealer: int) -> Payment:
+    ready = mask.bit_count()
+    change = ((0, 0, 0, 0) if ready in (0, 4) else
+              tuple(3000 // ready if mask & (1 << seat) else -(3000 // (4 - ready))
+                    for seat in range(4)))
+    return Payment("draw", -1, bool(mask & (1 << dealer)), change)
 
 
 def context(pos: Position, candidate: Candidate, declare: bool) -> tuple[int, ...]:

@@ -4,25 +4,21 @@ import argparse
 from collections import Counter
 import gzip
 import json
+import shutil
 from pathlib import Path
 
-import numpy as np
-
-from decision.events import EventTable
-from decision.actions import TOP3_ACTION_COLUMNS
-from decision.payment import PAYMENT_COLUMNS, PAYMENT_VALUES
+from decision.events import ROLES
+from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS
 from decision.leaf import EVENTS
-from decision.model import PlanningModel, schema_v3
+from decision.model import PlanningModel, schema_v4
 from decision.predictors import load_predictor
 from replay.houou import ml_split
-from simulator.settlement import Payment
 
 from .extract import PARTS, digest
-from .stream import read, train, measure, measure_choices, measure_relu_choices, targets
+from .stream import read, train, measure, payment_support, targets
 
-CLASSES = {"tenpai": 2, "rank": 4, "ron": 2, "action": 2, "top3_action": 2,
-           "pay": len(PAYMENT_VALUES),
-           "points": None, "value": None, "event": len(EVENTS)}
+CLASSES = {"tenpai": 2, "rank": 4, "ron": 2, "pay": len(BASE_POINTS),
+           "points": None, "value": None, "event": len(EVENTS), "roles": len(ROLES)}
 
 
 def save(path, obj):
@@ -33,38 +29,23 @@ def save(path, obj):
     tmp.replace(path)
 
 
-def distributions(paths):
-    table = EventTable()
-    for path in paths:
-        with np.load(path) as data:
-            counts = Counter(map(tuple, data["events"].tolist()))
-            for row, count in counts.items():
-                key = row[:6]
-                event = EVENTS[row[7]]
-                p = Payment(event if event in ("draw", "abort") else "win",
-                            row[8], bool(row[9]), row[10:14], row[14:18], *row[18:])
-                table.record(key, p, bool(row[6]), count)
-            for pay in data["pay"].tolist():
-                fields = dict(zip(PAYMENT_COLUMNS, pay[:-1], strict=True))
-                table.record_ron(fields["winner_dealer"], fields["winner_riichi"], pay[-1],
-                                 fields["indicators"])
-    return table.dump()
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=36)
     parser.add_argument("--block-size", type=int, default=4000000)
+    parser.add_argument("--top3", type=Path, default=Path("data/models/top3-70e11de.pt"))
     parser.add_argument("--top3-action-epochs", type=int, default=3)
     parser.add_argument("--top3-action-device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--reuse-ron", type=Path, help="同一训练和验证分区上已选定的危险度模型")
     args = parser.parse_args()
     root, out = args.input, args.output
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((root / "manifest.json").read_text())
     setup = dict(manifest=digest(root / "manifest.json"), source=json.loads((root / "config.json").read_text()),
-                 rounds=args.rounds, block_size=args.block_size, features=schema_v3())
+                 rounds=args.rounds, block_size=args.block_size, features=schema_v4(),
+                 top3=args.top3.name, top3_epochs=args.top3_action_epochs)
     if (out / "setup.json").exists() and json.loads((out / "setup.json").read_text()) != setup:
         parser.error("本次训练与已有缓存不同")
     save(out / "setup.json", setup)
@@ -85,6 +66,9 @@ def main():
                 sources[source] += 1
         report["partitions"][part] = dict(stats=stats, sources=sources, rows=counts)
     models = {}
+    support = payment_support(fit)
+    if args.reuse_ron and not (out / "ron.json").exists():
+        shutil.copyfile(args.reuse_ron, out / "ron.json")
 
     def fit_one(paths, name, suffix=""):
         file = out / (name + suffix + ".json")
@@ -92,16 +76,12 @@ def main():
             return json.loads(file.read_text())
         classes = CLASSES[name]
         d = read(paths[0], name)[0].shape[1]
-        model_block_size = min(args.block_size, 100000) if name in ("action", "top3_action") else args.block_size
+        model_block_size = min(args.block_size, 250000) if name in ("pay", "roles") else args.block_size
         candidates = train(paths, name, classes, rounds=args.rounds, block_size=model_block_size)
-        if name in ("action", "top3_action"):
-            metrics = {k: measure_choices(val, name, load_predictor(m, d, classes), classes)
-                       for k, m in candidates.items()}
-            criterion = "choice_log_loss"
-        else:
-            metrics = {k: measure(val, name, load_predictor(m, d, classes), classes)
-                       for k, m in candidates.items()}
-            criterion = "log_loss" if classes else "rmse"
+        metrics = {k: measure(val, name, load_predictor(m, d, classes), classes,
+                              support=support if name == "pay" else None)
+                   for k, m in candidates.items()}
+        criterion = "log_loss" if classes else "rmse"
         best = min(metrics, key=lambda k: metrics[k][criterion])
         record = dict(model=candidates[best], columns=d, selected=best, validation=metrics)
         save(file, record)
@@ -127,47 +107,32 @@ def main():
         print("fold", fold, "targets", flush=True)
     for path in val + holdout:
         targets(path, ready, rank)
-    for name in ("points", "value", "event", "ron", "action", "top3_action", "pay"):
+    for name in ("points", "value", "event", "ron", "roles", "pay"):
         select(name)
     for name, classes in CLASSES.items():
-        if name == "top3_action":
-            continue
         info = report["models"][name]
         pred = load_predictor(models[name], info["columns"], classes)
-        info["holdout"] = (measure_choices(holdout, name, pred, classes)
-                           if name in ("action", "top3_action")
-                           else measure(holdout, name, pred, classes))
-    save(out / "metrics.json", report)
-    models["events"] = distributions(fit)
-    models["payment"] = dict(model=models["pay"], values=PAYMENT_VALUES,
-                              columns=report["models"]["pay"]["columns"])
-    save(out / "planning.json.gz", dict(version=3, training=setup, features=schema_v3(), models=models))
-    generic_top3 = dict(version=1, features=TOP3_ACTION_COLUMNS,
-                        columns=report["models"]["top3_action"]["columns"],
-                        model=models["top3_action"])
-    save(out / "top3-action-generic.json.gz", generic_top3)
-    save(out / "top3-action.json.gz", generic_top3)
+        info["holdout"] = measure(holdout, name, pred, classes, support=support if name == "pay" else None)
+    values = [[point for point, keep in zip(BASE_POINTS, row, strict=True) if keep] for row in support]
+    report["models"]["pay"]["supported"] = values
+    models["payment"] = dict(model=models.pop("pay"), values=BASE_POINTS, supported=values,
+                             columns=len(BASE_PAYMENT_COLUMNS))
+    save(out / "planning.json.gz", dict(version=4, training=setup, features=schema_v4(), models=models))
     if args.top3_action_epochs > 0:
-        try:
-            from .top3_action import fit as fit_top3_action
+        from .top3_action import fit as fit_top3_action
 
-            relu, relu_loss = fit_top3_action(
-                fit, val, epochs=args.top3_action_epochs,
+        relu_path = out / "top3-action.json.gz"
+        relu_metrics = out / "top3-action-metrics.json"
+        if not (relu_path.exists() and relu_metrics.exists()):
+            relu, results = fit_top3_action(
+                fit, val, holdout, checkpoint=args.top3, epochs=args.top3_action_epochs,
                 block_size=min(args.block_size, 100000),
                 device=args.top3_action_device,
             )
-            generic_loss = report["models"]["top3_action"]["validation"][
-                report["models"]["top3_action"]["selected"]]["choice_log_loss"]
-            report["models"]["top3_action"]["relu_validation"] = relu_loss
-            relu_holdout = measure_relu_choices(holdout, relu)
-            save(out / "top3-action.json.gz", relu)
-            report["models"]["top3_action"]["online_model"] = "relu"
-            report["models"]["top3_action"]["generic_choice_log_loss"] = generic_loss
-            report["models"]["top3_action"]["holdout"] = relu_holdout
-            save(out / "metrics.json", report)
-        except ImportError as exc:
-            report["models"]["top3_action"]["relu_unavailable"] = str(exc)
-            save(out / "metrics.json", report)
+            save(relu_path, relu)
+            save(relu_metrics, results)
+        report["models"]["top3_action"] = json.loads(relu_metrics.read_text())
+    save(out / "metrics.json", report)
     PlanningModel.load(out / "planning.json.gz")
     print("权重和报告已保存", out, flush=True)
 

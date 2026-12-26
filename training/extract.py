@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 
 from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
-from decision.leaf import BASE, EVENTS
-from decision.payment import PAYMENT_COLUMNS
+from decision.leaf import FULL_FEATURES, EVENTS
+from decision.payment import BASE_PAYMENT_COLUMNS
 from replay.houou import REVISION, iter_games
 
 from .samples import samples_from_game
@@ -51,20 +51,30 @@ def selection(args):
 
 
 def extract(job):
-    path, games = job
+    path, games, cached = job
     manifest = [(g.deal, g.game_id, g.source) for g in games]
     stats = Counter()
     columns = {k: [] for k in ("tenpai", "rank", "danger", "leaf", "events", "pay", "top3_action")}
     t_offset = r_offset = 0
     action_group_offset = 0
+    if cached is not None:
+        with np.load(cached) as data:
+            meta = json.loads(str(data["meta"]))
+            if [g.deal for g in games] != [row[0] for row in meta["games"]]:
+                raise ValueError(f"风险分片与当前半庄不一致 {cached}")
+            columns["danger"].append(data["danger"])
+        for name in ("decisions", "observed_ron", "missed_observed_ron", "candidates",
+                     "positive", "invalid_replay_hands"):
+            stats[name] = meta["stats"].get(name, 0)
     for g in games:
-        sample = samples_from_game(g)
+        sample = samples_from_game(g, include_threat=cached is None)
         stats.update(sample.stats)
         d = sample.threat
         stats.update(candidates=len(d), positive=int(d[:, -1].sum()))
         if path.name.startswith("train"):
             d = d[d[:, -2] == 1]
-        columns["danger"].append(d)
+        if cached is None:
+            columns["danger"].append(d)
         columns["tenpai"].append(sample.tenpai)
         columns["rank"].append(sample.rank)
         columns["pay"].extend(sample.amounts)
@@ -73,10 +83,14 @@ def extract(job):
             top3_actions[:, -2] += action_group_offset
             action_group_offset = int(top3_actions[:, -2].max()) + 1
         columns["top3_action"].append(top3_actions)
-        for key, p, soon in sample.events:
+        for p, soon in sample.events:
             event = EVENTS.index(p.event)
-            columns["events"].append((*key, event if soon else 0, event, p.receiver, p.repeats,
-                                      *p.base, *p.honba, p.reaches, p.winners, p.payer))
+            mask = p.winners
+            if p.kind == "draw":
+                mask = sum(1 << seat for seat, points in enumerate(p.base) if points > 0)
+                if not mask and p.repeats:
+                    mask = 15
+            columns["events"].append((event if soon else 0, mask, p.payer, p.reaches))
         for row in sample.leaves:
             a, b, c, points, following, final = row[-6:]
             indices = [t_offset + j if j >= 0 else -1 for j in (a, b, c)]
@@ -86,8 +100,8 @@ def extract(job):
         r_offset += len(sample.rank)
     for k in ("tenpai", "rank", "danger", "top3_action"):
         columns[k] = np.concatenate(columns[k])
-    for k, width, dtype in (("leaf", len(BASE) + 6, "f4"), ("events", 21, "i4"),
-                            ("pay", len(PAYMENT_COLUMNS) + 1, "f4"),
+    for k, width, dtype in (("leaf", len(FULL_FEATURES) + 3, "f4"), ("events", 4, "i4"),
+                            ("pay", len(BASE_PAYMENT_COLUMNS) + 1, "f4"),
                             ("top3_action", len(TOP3_ACTION_COLUMNS) + 2, "f4")):
         columns[k] = np.asarray(columns[k], dtype=dtype).reshape(-1, width)
     if len(columns["leaf"]) != len(columns["events"]):
@@ -104,6 +118,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--parquet", type=Path, default=Path("data/houou-6k"))
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--reuse-danger", type=Path, help="复用同一分区、同一批次的候选可荣和标签")
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--batch", type=int, default=16)
     for name, n in zip(PARTS, (100000, 4800, 4800), strict=True):
@@ -113,10 +128,10 @@ def main():
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=7, revision=REVISION, inputs={p.name: digest(p) for p in files},
-                  features={"leaf": BASE, "action": ACTION_COLUMNS,
+    config = dict(version=9, revision=REVISION, inputs={p.name: digest(p) for p in files},
+                  features={"leaf": FULL_FEATURES, "action": ACTION_COLUMNS,
                             "top3_action": TOP3_ACTION_COLUMNS,
-                            "payment": PAYMENT_COLUMNS,
+                            "payment": BASE_PAYMENT_COLUMNS,
                             "action_group": "post-riichi windows, one positive candidate per observation",
                             "action_scope": "a seat remains active after the first opponent riichi through hand end"},
                   splits=[args.train, args.val, args.holdout], batch=args.batch)
@@ -129,7 +144,12 @@ def main():
     index = {}
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
         for batch in batched(selection(args), args.workers * 2):
-            futures = {p: pool.submit(extract, (p, games)) for p, games in batch if not p.exists()}
+            futures = {}
+            for p, games in batch:
+                if p.exists():
+                    continue
+                cached = args.reuse_danger / p.name if args.reuse_danger else None
+                futures[p] = pool.submit(extract, (p, games, cached))
             for p, games in batch:
                 if p in futures:
                     meta = futures[p].result()

@@ -124,11 +124,26 @@ class Match:
         self._prepare()
         return result
 
+    def public_trace(self) -> list[dict]:
+        """用于比较试验开局。只保留事发时四家都能看到的牌。"""
+        events = []
+        for event in self.env.mjai_log:
+            if event["type"] == "start_kyoku":
+                event = {key: value for key, value in event.items() if key != "tehais"}
+            elif event["type"] == "tsumo":
+                event = {key: value for key, value in event.items() if key != "pai"}
+            events.append(event)
+        return events
+
     def play_hand(self, agents: Sequence[Policy]) -> HandResult:
         """从当前决策点打到本局结算。同一响应窗口的所有选择一起提交。"""
         if self.finished or len(agents) != 4:
             raise ValueError("需要未结束的对局和四家策略")
         while True:
+            for agent in agents:
+                begin = getattr(agent, "begin_window", None)
+                if begin is not None:
+                    begin(self.positions)
             choices = {seat: agents[seat].react(pos) for seat, pos in self.positions.items()}
             result = self.step(choices)
             if result is not None:

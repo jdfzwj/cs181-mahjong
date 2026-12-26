@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .events import EventModel
-from .actions import ACTION_COLUMNS
-from .leaf import LeafModel, FEATURES, EVENTS
-from .payment import PAYMENT_COLUMNS, PaymentModel
+from .actions import ACTION_COLUMNS, LEGACY_ACTION_COLUMNS
+from .events import ROLES
+from .leaf import LeafModel, FEATURES, FULL_FEATURES, EVENTS
+from .payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_COLUMNS, BasePaymentModel, PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
 from .value import RANK_FEATURES
@@ -30,15 +31,32 @@ def open_model(path: Path, mode: str):
 class PlanningModel:
     threat: ThreatModel
     rank: Predictor
-    events: EventModel
+    events: EventModel | None
     leaf: LeafModel | None = None
     action: Predictor | None = None
-    payment: PaymentModel | None = None
+    payment: PaymentModel | BasePaymentModel | None = None
+    roles: Predictor | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> PlanningModel:
         with open_model(Path(path), "rt") as stream:
             data = json.load(stream)
+        if data["version"] == 4:
+            if data["features"] != schema_v4():
+                raise ValueError("全动作模型特征定义不一致")
+            models = data["models"]
+            return cls(
+                ThreatModel(load_predictor(models["tenpai"], len(SEAT_FEATURES), 2),
+                            load_predictor(models["ron"], len(DANGER_FEATURES), 2)),
+                load_predictor(models["rank"], len(RANK_FEATURES), 4),
+                None,
+                LeafModel(load_predictor(models["points"], len(FULL_FEATURES)),
+                          load_predictor(models["value"], len(FULL_FEATURES)),
+                          load_predictor(models["event"], len(FULL_FEATURES), len(EVENTS))),
+                None,
+                BasePaymentModel.load(models["payment"]),
+                load_predictor(models["roles"], len(FULL_FEATURES) + len(EVENTS) - 1, len(ROLES)),
+            )
         if data["version"] in (2, 3):
             expected = schema_v2() if data["version"] == 2 else schema_v3()
             if data["features"] != expected:
@@ -52,7 +70,7 @@ class PlanningModel:
                 LeafModel(load_predictor(models["points"], len(FEATURES)),
                           load_predictor(models["value"], len(FEATURES)),
                           load_predictor(models["event"], len(FEATURES), len(EVENTS))),
-                load_predictor(models["action"], len(ACTION_COLUMNS), 2)
+                load_predictor(models["action"], len(LEGACY_ACTION_COLUMNS), 2)
                 if "action" in models else None,
                 PaymentModel.load(models["payment"], 3) if "payment" in models else None,
             )
@@ -74,4 +92,10 @@ def schema_v2():
 
 
 def schema_v3():
-    return {**schema_v2(), "action": list(ACTION_COLUMNS), "payment": list(PAYMENT_COLUMNS)}
+    return {**schema_v2(), "action": list(LEGACY_ACTION_COLUMNS), "payment": list(PAYMENT_COLUMNS)}
+
+
+def schema_v4():
+    return {**schema_v2(), "leaf": list(FULL_FEATURES), "action": list(ACTION_COLUMNS),
+            "payment": list(BASE_PAYMENT_COLUMNS),
+            "base_points": list(BASE_POINTS), "roles": [list(role) for role in ROLES]}

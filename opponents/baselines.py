@@ -6,12 +6,12 @@ import random
 
 from decision.policy import DiscardPolicy
 from decision.state import TurnView
-from decision.actions import native_action_score, post_action_hand, post_action_melds
+from decision.actions import call_discards, hand_shape, native_action_score, post_action_hand, post_action_melds
 from riichienv import Action, ActionType
 from simulator import Choice, Discard, Position
 from simulator.rules.scoring import ron_yaku
 from simulator.rules.shanten import shanten_with_melds
-from simulator.rules.tiles import Tile, counts_of
+from simulator.rules.tiles import Tile
 
 from .risk import RiskModel
 
@@ -120,28 +120,19 @@ class Greedy(DiscardPolicy):
 
     @staticmethod
     def _shape(game: Position, hand: list, fixed_melds: int) -> tuple[int, int]:
-        counts = counts_of(hand)
-        distance = shanten_with_melds(counts, fixed_melds)
-        visible = game.visible_counts()
-        ukeire = 0
-        for kind, seen in enumerate(visible):
-            copies = max(0, 4 - seen)
-            if copies and counts[kind] < 4:
-                counts[kind] += 1
-                if shanten_with_melds(counts, fixed_melds) < distance:
-                    ukeire += copies
-                counts[kind] -= 1
+        distance, ukeire, _ = hand_shape(hand, fixed_melds, game.visible_counts())
         return distance, ukeire
 
     def _after_call_score(self, game: Position, action: Action) -> float:
         hand = post_action_hand(game, action)
         melds = post_action_melds(game, action)
         candidates = []
-        for tile in hand:
+        risk = RiskModel(game)
+        for tile in call_discards(action, hand):
             remaining = hand.copy()
             remaining.remove(tile)
             distance, ukeire = self._shape(game, remaining, melds)
-            candidates.append(self._shape_score(distance, ukeire))
+            candidates.append(self._shape_score(distance, ukeire) - risk.estimate(tile.kind).loss / 10000)
         return (max(candidates) if candidates else -100.0) - 0.15
 
 

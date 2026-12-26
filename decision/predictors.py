@@ -102,7 +102,8 @@ def load_predictor(payload: dict, columns: int, classes: int | None = None):
         ensemble = Ensemble([load_predictor(m, columns, classes) for m in data["models"]],
                             np.asarray(data["counts"], float))
         library = os.environ.get("CS181_FOREST")
-        if library and all(isinstance(m, BoostedTrees) and m.temperature == 1 for m in ensemble.models):
+        if (library and (classes is None or classes <= 32)
+                and all(isinstance(m, BoostedTrees) and m.temperature == 1 for m in ensemble.models)):
             return NativeForest(ensemble, columns, classes, library)
         return ensemble
     if kind == "logistic" and classes:

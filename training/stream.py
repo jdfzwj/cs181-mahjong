@@ -3,8 +3,9 @@
 import numpy as np
 
 from decision.predictors import load_predictor
-from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
-from decision.payment import PAYMENT_COLUMNS, PAYMENT_VALUES
+from decision.events import ROLES
+from decision.leaf import EVENTS
+from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_CONTEXTS
 from decision.value import RANK_UTILITY
 
 from .metrics import calibration, errors, scores
@@ -20,28 +21,25 @@ def read(path, name):
             if not path.name.startswith("train"):
                 m = m[m[:, -2] == 1]
             return m[:, :-2], m[:, -1].astype(int)
-        if name == "action":
-            m = data["top3_action"]
-            start = len(TOP3_ACTION_COLUMNS) - len(ACTION_COLUMNS)
-            return m[:, start:-2], m[:, -1].astype(int)
-        if name == "top3_action":
-            m = data[name]
-            return m[:, :-2], m[:, -1].astype(int)
         if name == "pay":
             m = data["pay"]
-            values = {value: index for index, value in enumerate(PAYMENT_VALUES)}
+            values = {value: index for index, value in enumerate(BASE_POINTS)}
             labels = np.asarray([values[int(amount)] for amount in m[:, -1]], dtype=int)
-            return m[:, :len(PAYMENT_COLUMNS)], labels
+            return m[:, :len(BASE_PAYMENT_COLUMNS)], labels
     with np.load(path.parent / "targets" / path.name) as data:
-        return data["x"], data[name]
+        if name == "roles":
+            return data["roles_x"], data["roles"]
+        x, y = data["x"], data[name]
+        if name in ("points", "value"):
+            continues = data["event"] == 0
+            return x[continues], y[continues]
+        return x, y
 
 
 def grouped_read(path, name):
     with np.load(path) as data:
-        rows = data["top3_action"]
-        start = len(TOP3_ACTION_COLUMNS) - len(ACTION_COLUMNS)
-        features = rows[:, :-2] if name == "top3_action" else rows[:, start:-2]
-        return features, rows[:, -2].astype(np.int64), rows[:, -1].astype(np.int8)
+        rows = data[name]
+        return rows[:, :-2], rows[:, -2].astype(np.int64), rows[:, -1].astype(np.int8)
 
 
 def grouped_blocks(paths, name, size):
@@ -64,82 +62,6 @@ def grouped_blocks(paths, name, size):
         yield np.concatenate(rows), np.concatenate(groups), np.concatenate(labels)
 
 
-def measure_choices(paths, name, model, classes, top_k=3):
-    """评估合法候选集合上的归一化交叉熵、Top-k 命中率和实际动作准确率。"""
-    loss = hits = correct = decisions = 0
-    for path in paths:
-        x, groups, labels = grouped_read(path, name)
-        if not len(x):
-            continue
-        scores = np.log(np.clip(model.predict(x)[:, 1], 1e-12, 1.0))
-        boundaries = np.flatnonzero(np.diff(groups)) + 1
-        starts = np.concatenate(([0], boundaries))
-        ends = np.concatenate((boundaries, [len(groups)]))
-        for start, end in zip(starts, ends, strict=True):
-            chosen = np.flatnonzero(labels[start:end])
-            if len(chosen) != 1:
-                raise ValueError(
-                    f"动作组应恰有一个真实选择 path={path.name} group={groups[start]}"
-                )
-            local = scores[start:end]
-            local -= local.max()
-            probability = np.exp(local)
-            probability /= probability.sum()
-            target = int(chosen[0])
-            loss -= np.log(max(float(probability[target]), 1e-12))
-            order = np.argsort(-probability)
-            hits += target in order[:top_k]
-            correct += int(order[0] == target)
-            decisions += 1
-    if decisions == 0:
-        raise ValueError(f"{name} 没有合法动作决策组")
-    return {
-        "choice_log_loss": float(loss / decisions),
-        "top3_hit_rate": float(hits / decisions),
-        "choice_accuracy": float(correct / decisions),
-        "decisions": decisions,
-    }
-
-
-def measure_relu_choices(paths, record, top_k=3):
-    """在每个合法候选组内评估序列化 ReLU 排序器。"""
-    from opponents.top3 import ReLUActionModel
-
-    model = ReLUActionModel.load(record)
-    loss = hits = correct = decisions = 0
-    for path in paths:
-        x, groups, labels = grouped_read(path, "top3_action")
-        if not len(x):
-            continue
-        boundaries = np.flatnonzero(np.diff(groups)) + 1
-        starts = np.concatenate(([0], boundaries))
-        ends = np.concatenate((boundaries, [len(groups)]))
-        for start, end in zip(starts, ends, strict=True):
-            chosen = np.flatnonzero(labels[start:end])
-            if len(chosen) != 1:
-                raise ValueError(
-                    f"动作组应恰有一个真实选择 path={path.name} group={groups[start]}"
-                )
-            scores = model.scores(x[start:end])
-            scores -= scores.max()
-            probabilities = np.exp(np.clip(scores, -60, 0))
-            probabilities /= probabilities.sum()
-            target = int(chosen[0])
-            order = np.argsort(-probabilities)
-            loss -= np.log(max(float(probabilities[target]), 1e-12))
-            hits += target in order[:top_k]
-            correct += int(order[0] == target)
-            decisions += 1
-    if not decisions:
-        raise ValueError("Top3 全动作留出集没有决策组")
-    return {
-        "choice_log_loss": float(loss / decisions),
-        "top3_hit_rate": float(hits / decisions),
-        "choice_accuracy": float(correct / decisions),
-        "decisions": decisions,
-    }
-
-
 def targets(path, ready, rank):
     with np.load(path) as data:
         rows, t, r = data["leaf"], data["tenpai"], data["rank"]
@@ -156,8 +78,16 @@ def targets(path, ready, rank):
         dest = path.parent / "targets" / path.name
         dest.parent.mkdir(exist_ok=True)
         tmp = dest.with_suffix(".tmp")
+        event, mask, payer, _ = data["events"].T
+        eligible = (event > 0) & (event != EVENTS.index("abort"))
+        roles = {role: i for i, role in enumerate(ROLES)}
+        indices = np.flatnonzero(eligible)
+        indices = np.asarray([i for i in indices if (mask[i], payer[i]) in roles], dtype=int)
+        roles_x = np.column_stack((x[indices], event[indices, None] == np.arange(1, len(EVENTS))))
+        role_y = np.asarray([roles[mask[i], payer[i]] for i in indices], dtype=int)
         with tmp.open("wb") as f:
-            np.savez(f, x=x, points=rows[:, -3], value=label, event=data["events"][:, 6].astype(int))
+            np.savez_compressed(f, x=x, points=rows[:, -3], value=label, event=event,
+                                roles_x=roles_x, roles=role_y)
         tmp.replace(dest)
 
 
@@ -279,12 +209,31 @@ def train(paths, name, classes, *, rounds, block_size):
     return {linear["kind"]: linear, "hist": dict(kind="ensemble", data=dict(counts=counts, models=trees))}
 
 
-def measure(paths, name, model, classes):
+def payment_support(paths):
+    counts = np.zeros((len(PAYMENT_CONTEXTS), len(BASE_POINTS)), dtype=np.int64)
+    for path in paths:
+        x, y = read(path, "pay")
+        context = x[:, 1].astype(int) * 2 + x[:, 2].astype(int)
+        np.add.at(counts, (context, y), 1)
+    if np.any(counts.sum(axis=1) == 0):
+        raise ValueError("训练集没有覆盖全部庄闲、自摸及荣和场景")
+    return counts > 0
+
+
+def measure(paths, name, model, classes, *, support=None):
     truth, outputs = [], []
     for path in paths:
         x, y = read(path, name)
         truth.append(y)
-        outputs.append(model.predict(x))
+        predicted = model.predict(x)
+        if support is not None:
+            context = x[:, 1].astype(int) * 2 + x[:, 2].astype(int)
+            valid = support[context]
+            predicted *= valid
+            total = predicted.sum(axis=1, keepdims=True)
+            predicted = np.divide(predicted, total, out=valid / valid.sum(axis=1, keepdims=True),
+                                  where=total > 0)
+        outputs.append(predicted)
     y, p = np.concatenate(truth), np.concatenate(outputs)
     if classes is None:
         return errors(y, p)

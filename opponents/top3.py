@@ -8,7 +8,6 @@ import numpy as np
 
 from decision.policy import DiscardPolicy
 from decision.actions import TOP3_ACTION_COLUMNS, native_action_score, top3_action_features
-from decision.predictors import load_predictor
 from decision.state import TurnView
 from simulator.rules.tiles import Tile, counts_of, is_terminal_or_honor, next_dora
 from simulator import Discard
@@ -21,14 +20,15 @@ LAYER_WIDTH = 768
 class ReLUActionModel:
     """两层 ReLU 全动作候选评分器，推理只依赖 NumPy。"""
 
-    def __init__(self, layers, center, scale):
+    def __init__(self, layers, center, scale, prior_weight: float):
         self.layers = layers
         self.center = np.asarray(center, dtype=np.float32)
         self.scale = np.asarray(scale, dtype=np.float32)
+        self.prior_weight = prior_weight
 
     @classmethod
     def load(cls, record: dict) -> "ReLUActionModel":
-        if record.get("version") != 2 or record.get("objective") != "grouped-choice-softmax":
+        if record.get("version") != 3 or record.get("objective") != "grouped-choice-softmax":
             raise ValueError("Top3 全动作权重版本或目标函数不匹配")
         layers = tuple((np.asarray(layer["weight"], dtype=np.float32),
                         np.asarray(layer["bias"], dtype=np.float32))
@@ -45,7 +45,10 @@ class ReLUActionModel:
         center, scale = np.asarray(record["center"], dtype=np.float32), np.asarray(record["scale"], dtype=np.float32)
         if center.shape != (len(TOP3_ACTION_COLUMNS),) or scale.shape != center.shape or np.any(scale <= 0):
             raise ValueError("Top3 全动作标准化参数不符")
-        return cls(layers, center, scale)
+        prior_weight = float(record["prior_weight"])
+        if not np.isfinite(prior_weight):
+            raise ValueError("Top3 全动作先验权重无效")
+        return cls(layers, center, scale, prior_weight)
 
     def scores(self, rows: np.ndarray) -> np.ndarray:
         hidden = (np.asarray(rows, dtype=np.float32) - self.center) / self.scale
@@ -68,7 +71,7 @@ def _one_hot(index: int, size: int) -> list[int]:
     return row
 
 
-def _public_features(view: TurnView) -> tuple[list, list[int], list[int], list[set[int]]]:
+def public_features(view: TurnView) -> tuple[list, list[int], list[int], list[set[int]]]:
     pos = view.game
     hero = pos.players[view.player]
     rivers = [counts_of([item.tile for item in who.river]) for who in pos.players]
@@ -98,9 +101,9 @@ def _public_features(view: TurnView) -> tuple[list, list[int], list[int], list[s
     return features, dora, pos.visible_counts(), riichi_rivers
 
 
-def features(view: TurnView) -> np.ndarray:
+def features(view: TurnView, *, public=None) -> np.ndarray:
     """顺序沿用 master 的 top3_data._rows，向听与进张用当前 RiichiEnv 实现。"""
-    public, dora, seen, riichi_rivers = _public_features(view)
+    public, dora, seen, riichi_rivers = public or public_features(view)
     drawn = Tile(view.game.draw) if view.game.draw is not None else None
     rows = []
     for action in view.actions:
@@ -155,9 +158,7 @@ class Top3(DiscardPolicy):
                 record = json.load(stream)
             if tuple(record.get("features", ())) != TOP3_ACTION_COLUMNS:
                 raise ValueError("Top3 全动作权重的特征版本不匹配")
-            action_model = (ReLUActionModel.load(record)
-                            if record.get("kind") == "relu"
-                            else load_predictor(record["model"], record["columns"], 2))
+            action_model = ReLUActionModel.load(record)
         return cls(layers, arrays["prior.weight"][0], action_model)
 
     def scores(self, rows: np.ndarray) -> np.ndarray:
@@ -176,19 +177,15 @@ class Top3(DiscardPolicy):
     def choose_all(self, game, native, discards):
         if self.action_model is not None and (native or discards):
             choices = [*native, *discards]
+            if len(choices) == 1:
+                return choices[0]
             rows = top3_action_features(game, choices)
-            scores = np.log(np.clip(self.action_model.predict(rows)[:, 1], 1e-5, 1.0))
-            old = {}
+            scores = self.action_model.scores(rows)
             if discards:
-                view = TurnView.from_position(game)
-                old = {(Tile(action.uid).kind, Tile(action.uid).aka, action.riichi): score
-                       for action, score in zip(view.actions, self.scores(features(view)), strict=True)}
-            combined = []
-            for score, choice in zip(scores, choices, strict=True):
-                prior = old.get((Tile(choice.uid).kind, Tile(choice.uid).aka, choice.riichi), 0.) \
-                    if isinstance(choice, Discard) else 0.
-                combined.append((float(score) + 0.05 * float(prior), choice))
-            return max(combined, key=lambda item: (item[0], repr(item[1])))[1]
+                scores[len(native):] += self.action_model.prior_weight * self.scores(
+                    rows[len(native):, :FEATURE_COUNT],
+                )
+            return choices[int(scores.argmax())]
         candidates = []
         if discards:
             view = TurnView.from_position(game)

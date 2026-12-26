@@ -1,4 +1,4 @@
-"""由可见场况预测荣和支付点数的离散概率分布。"""
+"""预测隐藏和牌的基本点，并按规则转换为四家联合支付。"""
 
 from __future__ import annotations
 
@@ -8,6 +8,8 @@ import numpy as np
 
 from .predictors import Predictor, load_predictor
 from simulator import Position
+from simulator.rules.tiles import Tile, is_terminal_or_honor, next_dora
+from simulator.settlement import Payment
 
 
 # 规则结算可产生的单家荣和总支付或自摸分摊支付，覆盖 1–4 番符数表、满贯以上及复合役满。
@@ -22,6 +24,115 @@ PAYMENT_COLUMNS = (
     "payer_dealer_relative_seat",
     "winner_melds", "winner_score", "payer_score",
 )
+BASE_PAYMENT_COLUMNS = (
+    *PAYMENT_COLUMNS, "tile_known", "tile_terminal_or_honor", "tile_aka",
+    "tile_dora", "live", "winner_discards", "payer_known", "known_base",
+)
+BASE_POINTS = tuple(sorted({min(2000, fu * 2 ** (han + 2))
+                            for fu in (20, 25, *range(30, 121, 10)) for han in range(1, 5)}
+                           | {2000, 3000, 4000, 6000, *(8000 * n for n in range(1, 7))}))
+PAYMENT_CONTEXTS = tuple((event, dealer) for event in ("ron", "tsumo") for dealer in (False, True))
+
+
+def base_points(han: int, fu: int) -> int:
+    for threshold, points in ((13, 8000), (11, 6000), (8, 4000), (6, 3000), (5, 2000)):
+        if han >= threshold:
+            return points
+    return min(2000, fu * 2 ** (han + 2))
+
+
+def rounded(base: int, multiple: int) -> int:
+    return (base * multiple + 99) // 100 * 100
+
+
+def base_from_result(result, *, tsumo: bool, dealer: bool) -> int:
+    if result.yakuman:
+        return (result.tsumo_agari_ko // (2 if dealer else 1) if tsumo
+                else result.ron_agari // (6 if dealer else 4))
+    return base_points(result.han, result.fu)
+
+
+def win_payment(position: Position, winner: int, payer: int | None, base: int) -> Payment:
+    seat = position.player
+    relative = (winner - seat) % 4
+    dealer = position.dealer
+    scores, bonus = [0] * 4, [0] * 4
+    payers = [other for other in range(4) if other != winner] if payer is None else [payer]
+    for other in payers:
+        index = (other - seat) % 4
+        multiple = (2 if dealer in (winner, other) else 1) if payer is None else (
+            6 if winner == dealer else 4
+        )
+        points = rounded(base, multiple)
+        scores[relative] += points
+        scores[index] -= points
+        honba = 100 if payer is None else 300
+        bonus[relative] += honba
+        bonus[index] -= honba
+    return Payment("win", relative, winner == dealer, tuple(scores), tuple(bonus),
+                   winners=1 << relative, payer=-1 if payer is None else (payer - seat) % 4)
+
+
+def merge_ron(payments: tuple[Payment, ...]) -> Payment:
+    """同时荣和时由放铳者按顺时针顺序的首位赢家领取本场和供托。"""
+    payer = payments[0].payer
+    ordered = sorted(payments, key=lambda payment: (payment.receiver - payer) % 4)
+    return Payment("win", ordered[0].receiver, any(payment.repeats for payment in ordered),
+                   tuple(map(sum, zip(*(p.base for p in ordered)))),
+                   ordered[0].honba,
+                   winners=sum(p.winners for p in ordered), payer=payer)
+
+
+def base_payment_features(position: Position, winner: int, payer: int | None,
+                          tile: Tile | None, known: int = 0) -> tuple[float, ...]:
+    substituted_payer = payer if payer is not None else (winner + 1) % 4
+    row = list(payment_features(position, winner, substituted_payer, "ron" if payer is not None else "tsumo"))
+    if payer is None:
+        for i in (4, 5, 9, 12):
+            row[i] = 0.
+    return (*row, float(tile is not None),
+            float(tile is not None and is_terminal_or_honor(tile.kind)),
+            float(tile is not None and tile.aka),
+            sum(tile is not None and tile.kind == next_dora(marker.kind) for marker in position.indicators),
+            position.live_count / 70, len(position.players[winner].river) / 18,
+            float(payer is not None), known / 2000)
+
+
+@dataclass(frozen=True)
+class BasePaymentModel:
+    predictor: Predictor
+    supported: tuple[tuple[int, ...], ...]
+
+    @classmethod
+    def load(cls, payload: dict) -> "BasePaymentModel":
+        masks = tuple(tuple(row) for row in payload["supported"])
+        if tuple(payload["values"]) != BASE_POINTS or len(masks) != len(PAYMENT_CONTEXTS) or any(
+            not row or not set(row).issubset(BASE_POINTS) for row in masks
+        ):
+            raise ValueError("支付模型的训练类别表无效")
+        return cls(load_predictor(payload["model"], len(BASE_PAYMENT_COLUMNS), len(BASE_POINTS)), masks)
+
+    def support(self, position: Position, winner: int, payer: int | None) -> tuple[int, ...]:
+        context = PAYMENT_CONTEXTS.index(("tsumo" if payer is None else "ron", winner == position.dealer))
+        return self.supported[context]
+
+    def distribution(self, position: Position, winner: int, payer: int | None,
+                     tile: Tile | None = None, allowed: tuple[int, ...] = (),
+                     known: int = 0) -> tuple[tuple[float, int], ...]:
+        legal = set(self.support(position, winner, payer))
+        if allowed:
+            legal.intersection_update(allowed)
+        if not legal:
+            if known:
+                return ((1.0, known),)
+            raise ValueError("和牌支付没有可用的训练类别")
+        probabilities = self.predictor.predict([base_payment_features(position, winner, payer, tile, known)])[0]
+        pairs = [(float(p), points) for p, points in zip(probabilities, BASE_POINTS, strict=True)
+                 if points in legal and p > 0]
+        total = sum(p for p, _ in pairs)
+        if total == 0:
+            return tuple((1 / len(legal), points) for points in sorted(legal))
+        return tuple((p / total, points) for p, points in pairs)
 
 
 @dataclass(frozen=True)

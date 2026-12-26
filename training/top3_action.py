@@ -1,27 +1,26 @@
-"""训练 Top3 的两层 ReLU 全动作候选排序器。"""
+"""在每个合法动作组内训练 Top3 的两层 ReLU 候选评分器。"""
 
 from __future__ import annotations
 
 import numpy as np
 
 from decision.actions import TOP3_ACTION_COLUMNS
+from opponents.top3 import FEATURE_COUNT, PRIOR_COLUMNS, Top3
+
 from .stream import grouped_blocks
 
-
-def _ranges(groups: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    boundaries = np.flatnonzero(np.diff(groups)) + 1
-    starts = np.concatenate(([0], boundaries))
-    ends = np.concatenate((boundaries, [len(groups)]))
-    return starts, ends
+PRIOR_WEIGHT = 0.05
+DISCARD_COLUMNS = [TOP3_ACTION_COLUMNS.index(f"action_type_{name}")
+                   for name in ("discard", "riichi")]
 
 
 def _normalization(paths, block_size):
     total = 0
-    sums = squares = None
+    sums = np.zeros(len(TOP3_ACTION_COLUMNS))
+    squares = sums.copy()
     for values, _, _ in grouped_blocks(paths, "top3_action", block_size):
-        precise = values.astype(np.float64)
-        sums = precise.sum(0) if sums is None else sums + precise.sum(0)
-        squares = np.square(precise).sum(0) if squares is None else squares + np.square(precise).sum(0)
+        sums += values.sum(0, dtype=np.float64)
+        squares += np.einsum("ij,ij->j", values, values, dtype=np.float64)
         total += len(values)
     if not total:
         raise ValueError("Top3 全动作训练集没有候选行")
@@ -30,127 +29,107 @@ def _normalization(paths, block_size):
     return center.astype("f4"), scale.astype("f4")
 
 
-def _group_loss(logits, labels, starts, ends):
-    import torch
-    from torch.nn import functional as functional
-
-    losses = []
-    for start, end in zip(starts, ends, strict=True):
-        target = int(torch.argmax(labels[start:end]).item())
-        losses.append(functional.cross_entropy(
-            logits[start:end].reshape(1, -1),
-            torch.tensor([target], dtype=torch.long, device=logits.device),
-        ))
-    return torch.stack(losses).mean()
-
-
-def _metrics(paths, model, center, scale, block_size):
-    import torch
-
-    loss = hits = correct = decisions = 0
-    device = next(model.parameters()).device
-    model.eval()
-    with torch.inference_mode():
-        for x, groups, labels in grouped_blocks(paths, "top3_action", block_size):
-            values = (x - center) / scale
-            logits = model(torch.from_numpy(values.astype("f4")).to(device)).cpu().numpy()[:, 0]
-            starts, ends = _ranges(groups)
-            for start, end in zip(starts, ends, strict=True):
-                target = int(np.argmax(labels[start:end]))
-                scores = logits[start:end].astype(np.float64)
-                scores -= scores.max()
-                probabilities = np.exp(scores)
-                probabilities /= probabilities.sum()
-                order = np.argsort(-probabilities)
-                loss -= np.log(max(float(probabilities[target]), 1e-12))
-                hits += target in order[:3]
-                correct += int(order[0] == target)
-                decisions += 1
-    if not decisions:
-        raise ValueError("Top3 全动作验证集没有决策组")
-    return {
-        "choice_log_loss": float(loss / decisions),
-        "top3_hit_rate": float(hits / decisions),
-        "choice_accuracy": float(correct / decisions),
-        "decisions": decisions,
-    }
+def _batches(paths, block_size, batch_size, rng=None):
+    for x, groups, labels in grouped_blocks(paths, "top3_action", block_size):
+        starts = np.r_[0, np.flatnonzero(np.diff(groups)) + 1]
+        lengths = np.diff(np.r_[starts, len(groups)])
+        order = np.arange(len(starts)) if rng is None else rng.permutation(len(starts))
+        for first in range(0, len(order), batch_size):
+            ids = order[first:first + batch_size]
+            offsets = np.arange(lengths[ids].max())
+            mask = offsets < lengths[ids, None]
+            rows = starts[ids, None] + offsets
+            values = x[rows[mask]]
+            chosen = np.zeros_like(mask, dtype=np.int8)
+            chosen[mask] = labels[rows[mask]]
+            if np.any(chosen.sum(axis=1) != 1):
+                raise ValueError("每组合法候选应恰有一个真人选择")
+            yield values, mask, chosen.argmax(axis=1)
 
 
-def _group_batches(x, groups, labels, group_batch_size):
-    starts, ends = _ranges(groups)
-    for first in range(0, len(starts), group_batch_size):
-        last = min(first + group_batch_size, len(starts))
-        start, end = int(starts[first]), int(ends[last - 1])
-        local_starts = starts[first:last] - start
-        local_ends = ends[first:last] - start
-        yield x[start:end], labels[start:end], local_starts, local_ends
-
-
-def fit(train_paths, validation_paths, *, epochs=3, block_size=100000,
-        group_batch_size=256, learning_rate=0.001, device="cpu") -> tuple[dict, dict]:
-    """按每个真实决策窗口计算组内 softmax 交叉熵。"""
+def fit(train_paths, validation_paths, holdout_paths, *, checkpoint, epochs=3,
+        block_size=100000, batch_size=1024, device="cpu") -> tuple[dict, dict]:
     import torch
     from torch import nn
+    from torch.nn import functional as F
 
-    if not train_paths or not validation_paths or epochs < 1:
-        raise ValueError("Top3 全动作训练和验证分片不能为空，训练轮数必须为正")
     torch.manual_seed(181)
-    center, scale = _normalization(train_paths, block_size)
-    target = torch.device(device)
-    model = nn.Sequential(
-        nn.Linear(len(TOP3_ACTION_COLUMNS), 768), nn.ReLU(),
-        nn.Linear(768, 768), nn.ReLU(), nn.Linear(768, 1),
-    ).to(target)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
     rng = np.random.default_rng(181)
-    best_validation = None
-    best_state = None
+    device = torch.device(device)
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
+    center, scale = _normalization(train_paths, block_size)
+    center_tensor = torch.from_numpy(center).to(device)
+    scale_tensor = torch.from_numpy(scale).to(device)
+    frozen = Top3.load(checkpoint)
+    layers = tuple((torch.from_numpy(w).to(device), torch.from_numpy(b).to(device))
+                   for w, b in frozen.layers)
+    prior = torch.from_numpy(frozen.prior).to(device)
+    width = 256
+    model = nn.Sequential(
+        nn.Linear(len(TOP3_ACTION_COLUMNS), width), nn.ReLU(),
+        nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 1),
+    ).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.001, weight_decay=1e-4)
 
+    def scores(x, mask):
+        x = torch.from_numpy(x).to(device)
+        mask = torch.from_numpy(mask).to(device)
+        with torch.no_grad():
+            old = x[:, :FEATURE_COUNT]
+            hidden = old
+            for w, b in layers[:-1]:
+                hidden = torch.relu(hidden @ w + b)
+            w, b = layers[-1]
+            old_score = 6 * torch.tanh((hidden @ w + b)[:, 0]) + old[:, PRIOR_COLUMNS] @ prior
+            old_score *= x[:, DISCARD_COLUMNS].sum(1)
+        logits = model((x - center_tensor) / scale_tensor)[:, 0] + PRIOR_WEIGHT * old_score
+        return torch.full(mask.shape, -torch.inf, device=device).masked_scatter(mask, logits)
+
+    def measure(paths):
+        totals = torch.zeros(3, device=device, dtype=torch.float64)
+        decisions = 0
+        model.eval()
+        with torch.inference_mode():
+            for x, mask, labels in _batches(paths, block_size, batch_size):
+                labels = torch.from_numpy(labels).to(device)
+                logits = scores(x, mask)
+                picks = logits.topk(min(3, logits.shape[1]), dim=1).indices
+                totals += torch.stack((
+                    F.cross_entropy(logits, labels, reduction="sum"),
+                    (picks == labels[:, None]).any(1).sum(),
+                    (picks[:, 0] == labels).sum(),
+                ))
+                decisions += len(labels)
+        if not decisions:
+            raise ValueError("Top3 全动作评估集没有决策组")
+        loss, hit, correct = (totals / decisions).tolist()
+        return dict(choice_log_loss=loss, top3_hit_rate=hit, choice_accuracy=correct,
+                    decisions=decisions)
+
+    validation = []
+    best = None
     for epoch in range(epochs):
         model.train()
-        for x, groups, labels in grouped_blocks(train_paths, "top3_action", block_size):
-            for batch_x, batch_y, starts, ends in _group_batches(x, groups, labels, group_batch_size):
-                order = rng.permutation(len(starts))
-                for selection in np.array_split(order, max(1, int(np.ceil(len(order) / 64)))):
-                    selected_x = np.concatenate([
-                        batch_x[starts[index]:ends[index]] for index in selection
-                    ])
-                    selected_y = np.concatenate([
-                        batch_y[starts[index]:ends[index]] for index in selection
-                    ])
-                    counts = np.asarray([ends[index] - starts[index] for index in selection])
-                    offsets = np.concatenate(([0], np.cumsum(counts)))
-                    features = torch.from_numpy(((selected_x - center) / scale).astype("f4")).to(target)
-                    truth = torch.from_numpy(selected_y.astype("f4")).to(target)
-                    logits = model(features)[:, 0]
-                    loss = _group_loss(logits, truth, offsets[:-1], offsets[1:])
-                    optimizer.zero_grad(set_to_none=True)
-                    loss.backward()
-                    optimizer.step()
-        validation = _metrics(validation_paths, model, center, scale, block_size)
-        if best_validation is None or validation["choice_log_loss"] < best_validation["choice_log_loss"]:
-            best_validation = validation
-            best_state = {name: value.detach().cpu().clone()
-                          for name, value in model.state_dict().items()}
-        print("top3_action relu", epoch + 1, validation["choice_log_loss"], flush=True)
+        for x, mask, labels in _batches(train_paths, block_size, batch_size, rng):
+            logits = scores(x, mask)
+            loss = F.cross_entropy(logits, torch.from_numpy(labels).to(device))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+        result = measure(validation_paths)
+        validation.append(result)
+        if best is None or result["choice_log_loss"] < validation[best]["choice_log_loss"]:
+            best = epoch
+            weights = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
+        print("top3_action relu", epoch + 1, result, flush=True)
 
-    model.load_state_dict(best_state)
+    model.load_state_dict(weights)
+    holdout = measure(holdout_paths)
     model.cpu()
-    validation = best_validation
-    layers = []
-    linear = [module for module in model if isinstance(module, nn.Linear)]
-    for module in linear:
-        layers.append({"weight": module.weight.detach().numpy().tolist(),
-                       "bias": module.bias.detach().numpy().tolist()})
-    record = {
-        "version": 2,
-        "kind": "relu",
-        "objective": "grouped-choice-softmax",
-        "features": list(TOP3_ACTION_COLUMNS),
-        "width": 768,
-        "center": center.tolist(),
-        "scale": scale.tolist(),
-        "layers": layers,
-        "validation": validation,
-    }
-    return record, validation
+    layers = [dict(weight=layer.weight.detach().tolist(), bias=layer.bias.detach().tolist())
+              for layer in model if isinstance(layer, nn.Linear)]
+    record = dict(version=3, kind="relu", objective="grouped-choice-softmax",
+                  features=list(TOP3_ACTION_COLUMNS), width=width, center=center.tolist(),
+                  scale=scale.tolist(), layers=layers, prior_weight=PRIOR_WEIGHT)
+    return record, dict(selected_epoch=best + 1, validation=validation, holdout=holdout)

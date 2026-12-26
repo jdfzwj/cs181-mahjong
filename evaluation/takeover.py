@@ -9,34 +9,41 @@ from simulator import Choice, Discard, Match, Policy, Position
 class TakeoverSeat(MortalSeat):
     """记录本家接管点。Mortal 对照同样触发对手切换。"""
 
-    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None):
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None, *, seat: int):
         super().__init__(match, teacher)
         self.agent = agent
+        self.seat = seat
         self.active = False
         self.times = []
         self.depths = []
         self.triggered = 0
         self.first_prefix = None
 
+    def begin_window(self, positions) -> None:
+        """在任何响应提交前，同时切换本家与混合桌对手。"""
+        position = positions.get(self.seat)
+        if self.active or position is None:
+            return
+        accepted = position.history.accepted
+        if accepted.bit_count() != 1 or accepted & (1 << self.seat):
+            return
+        if position.players[self.seat].riichi or len(position.actions) <= 1:
+            return
+        self.triggered += 1
+        self.active = True
+        if self.first_prefix is None:
+            self.first_prefix = self.match.public_trace()
+
     def react(self, position: Position) -> Choice:
         seat = position.player
         if not self.active:
-            if (not position.history.accepted
-                    or position.players[seat].riichi
-                    or not any(who.riichi for i, who in enumerate(position.players) if i != seat)
-                    or position.history.accepted.bit_count() != 1):
-                return super().react(position)
+            return super().react(position)
         if self.agent is None:
             begin = perf_counter_ns()
             chosen = super().react(position)
             mortal_ms = (perf_counter_ns() - begin) / 1e6
         else:
             self.teacher.observe(self.match.observations[seat], act=False)
-        if not self.active:
-            self.triggered += 1
-            self.active = True
-            if self.first_prefix is None:
-                self.first_prefix = list(self.match.env.mjai_log)
         if self.agent is None:
             self.times.append(mortal_ms)
             return chosen

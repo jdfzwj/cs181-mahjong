@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from riichienv import Conditions, HandEvaluator
+from riichienv import Action, ActionType, Conditions, HandEvaluator
 
 from .tiles import Tile
 
@@ -44,3 +44,35 @@ def score_win(game: Position, hand: list[Tile], kind: int, riichi=False, tsumo=F
     )
     result = evaluator.calc(win, [t.uid for t in game.indicators], conditions)
     return result if result.is_win else None
+
+
+def win_conditions(game: Position, *, tsumo: bool, riichi: bool | None = None) -> Conditions:
+    who = game.players[game.player]
+    history = game.history
+    winbit = 1 << game.player
+    if riichi is None:
+        riichi = who.riichi
+    return Conditions(
+        tsumo=tsumo, riichi=riichi, double_riichi=riichi and bool(history.double_riichi & winbit),
+        ippatsu=riichi and bool(history.ippatsu & winbit),
+        haitei=tsumo and game.live_count <= 0 and not history.rinshan,
+        houtei=not tsumo and game.live_count <= 0 and history.kan_actor is None,
+        rinshan=tsumo and history.rinshan,
+        chankan=not tsumo and history.kan_actor == game.pending_actor and history.kan_actor is not None,
+        tsumo_first_turn=tsumo and not who.river and not history.called,
+        player_wind=(game.player - game.dealer) % 4, round_wind=game.kyoku // 4,
+    )
+
+
+def visible_win(game: Position, action: Action):
+    """确定本家可见和牌的牌形与打点，隐藏里宝牌由调用方补足。"""
+    tsumo = action.action_type == ActionType.TSUMO
+    tile = action.tile
+    if tile is None:
+        tile = game.draw if tsumo else game.pending_tile.uid
+    own = game.players[game.player]
+    tiles = [item.uid for item in own.hand]
+    if not tsumo:
+        tiles.append(tile)
+    evaluator = HandEvaluator(tiles, [meld.native for meld in own.melds])
+    return evaluator.calc(tile, [item.uid for item in game.indicators], win_conditions(game, tsumo=tsumo))

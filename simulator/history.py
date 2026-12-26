@@ -19,21 +19,41 @@ class PublicHistory:
     accepted: int = 0
     passed: tuple[int, int, int, int] = EMPTY
     discards_since_change: tuple[int, int, int, int] = EMPTY
+    ippatsu: int = 0
+    double_riichi: int = 0
+    discarded: int = 0
+    called: bool = False
+    kan_actor: int | None = None
+    rinshan: bool = False
 
     def advance(self, events: Iterable[dict]) -> PublicHistory:
         accepted = self.accepted
         passed = list(self.passed)
         ages = list(self.discards_since_change)
+        ippatsu, double, discarded = self.ippatsu, self.double_riichi, self.discarded
+        called, kan_actor, rinshan = self.called, self.kan_actor, self.rinshan
         for event in events:
             name = event["type"]
             if name == "start_kyoku":
                 accepted = 0
                 passed[:] = EMPTY
                 ages[:] = EMPTY
+                ippatsu = double = discarded = 0
+                called, kan_actor, rinshan = False, None, False
+            elif name == "reach":
+                seat_bit = 1 << event["actor"]
+                if not called and not discarded & seat_bit:
+                    double |= seat_bit
             elif name == "reach_accepted":
-                accepted |= 1 << event["actor"]
+                seat_bit = 1 << event["actor"]
+                accepted |= seat_bit
+                ippatsu |= seat_bit
             elif name == "dahai":
                 actor = event["actor"]
+                discarded |= 1 << actor
+                ippatsu &= ~(1 << actor)
+                kan_actor = None
+                rinshan = False
                 bit = 1 << (mjai_to_tid(event["pai"]) // 4)
                 for seat in range(4):
                     if accepted & (1 << seat):
@@ -43,7 +63,14 @@ class PublicHistory:
                     ages[actor] = 0
             elif name in ("chi", "pon", "daiminkan", "ankan", "kakan"):
                 ages[event["actor"]] = 0
-        return PublicHistory(accepted, tuple(passed), tuple(ages))
+                called = True
+                ippatsu = 0
+                kan_actor = event["actor"] if name in ("daiminkan", "ankan", "kakan") else None
+                rinshan = False
+            elif name == "tsumo":
+                rinshan = kan_actor == event["actor"]
+        return PublicHistory(accepted, tuple(passed), tuple(ages), ippatsu, double,
+                             discarded, called, kan_actor, rinshan)
 
     def safe_after_riichi(self, seat: int, kind: int) -> bool:
         return bool(self.passed[seat] & (1 << kind))

@@ -10,12 +10,13 @@ from simulator.rules.tiles import Tile, counts_of, next_dora
 from simulator.rules.shanten import shanten_with_melds
 
 from .state import TurnView
+from .threat import ThreatFeatures
 
 ACTION_NAMES = (
     "discard", "riichi", "chi", "pon", "daiminkan", "ankan", "kakan",
     "ron", "tsumo", "pass", "kyushu_kyuhai", "kita",
 )
-ACTION_COLUMNS = (
+LEGACY_ACTION_COLUMNS = (
     "live", "kyoku", "honba", "sticks", "dealer", "relative_seat", "score",
     "score_gap_1", "score_gap_2", "score_gap_3", "own_riichi", "riichi_count",
     "own_melds", "opponent_melds", "own_discards", "pending", "drawn",
@@ -27,6 +28,13 @@ ACTION_COLUMNS = (
     *[f"consume_{i}" for i in range(34)],
     "tile_aka", "distance", "ukeire", "ukeire_types", "post_open",
     "post_distance", "post_ukeire", "post_ukeire_types", "is_response",
+)
+ACTION_COLUMNS = (
+    *LEGACY_ACTION_COLUMNS, *[f"post_hand_{i}" for i in range(34)],
+    "distance_change", "ukeire_change", "drawn_discard", "post_melds", "pending_relative",
+    *[f"safe_{i}" for i in range(1, 4)], *[f"suji_{i}" for i in range(1, 4)],
+    *[f"opponent_open_{i}" for i in range(1, 4)],
+    *[f"opponent_riichi_{i}" for i in range(1, 4)],
 )
 TOP3_ACTION_COLUMNS = (*[f"top3_{i}" for i in range(448)],
                        *[f"action_{name}" for name in ACTION_COLUMNS])
@@ -57,13 +65,13 @@ def post_action_hand(position: Position, choice: Discard | Action) -> list[Tile]
         tile = next(tile for tile in hand if tile.uid == choice.uid)
         hand.remove(tile)
         return hand
-    removed = set(choice.consume_tiles)
-    if choice.action_type in (ActionType.ANKAN, ActionType.KAKAN) and choice.tile is not None:
-        removed.add(choice.tile)
+    removed = [choice.tile] if choice.action_type == ActionType.KAKAN else choice.consume_tiles
     for uid in removed:
+        wanted = Tile(uid)
         tile = next((tile for tile in hand if tile.uid == uid), None)
-        if tile is not None:
-            hand.remove(tile)
+        if tile is None:
+            tile = next(tile for tile in hand if (tile.kind, tile.aka) == (wanted.kind, wanted.aka))
+        hand.remove(tile)
     return hand
 
 
@@ -76,38 +84,80 @@ def post_action_melds(position: Position, choice: Discard | Action) -> int:
     return count
 
 
-def post_action_shape(position: Position, choice: Discard | Action) -> tuple[float, float, float, float]:
-    hand = post_action_hand(position, choice)
+def hand_shape(hand: list[Tile], melds: int, visible: list[int]) -> tuple[int, int, int]:
+    counts = counts_of(hand)
+    distance = shanten_with_melds(counts, melds)
+    ukeire = types = 0
+    for kind, seen in enumerate(visible):
+        copies = 4 - seen
+        if copies > 0 and counts[kind] < 4:
+            counts[kind] += 1
+            if shanten_with_melds(counts, melds) < distance:
+                ukeire += copies
+                types += 1
+            counts[kind] -= 1
+    return distance, ukeire, types
+
+
+def call_discards(choice: Action, hand: list[Tile]) -> list[Tile]:
+    """天凤食替限制下，吃或碰以后可打出的牌。"""
+    kind = choice.tile // 4
+    forbidden = {kind}
+    if choice.action_type == ActionType.CHI:
+        consumed = [uid // 4 for uid in choice.consume_tiles]
+        if kind < min(consumed) and kind % 9 < 6:
+            forbidden.add(kind + 3)
+        if kind > max(consumed) and kind % 9 > 2:
+            forbidden.add(kind - 3)
+    return [tile for tile in hand if tile.kind not in forbidden]
+
+
+def post_action_shape(position: Position, choice: Discard | Action, *,
+                      view: TurnView | None = None, hand: list[Tile] | None = None,
+                      visible: list[int] | None = None) -> tuple[float, float, float, float]:
+    if hand is None:
+        hand = post_action_hand(position, choice)
     if len(hand) < 1:
         return 0., 0., 0., 0.
     if isinstance(choice, Discard):
-        view = TurnView(position, position.player, [choice])
+        view = view or TurnView(position, position.player, [choice])
         candidate = view.describe(choice)
         return float(candidate.distance), candidate.ukeire / 20, sum(n > 0 for n in candidate.accept) / 10, 0.
     melds = post_action_melds(position, choice)
-    counts = counts_of(hand)
-    distance = shanten_with_melds(counts, melds)
-    remaining = [max(0, 4 - count) for count in position.visible_counts()]
-    ukeire = types = 0
-    for kind, copies in enumerate(remaining):
-        if copies and counts[kind] < 4:
-            trial = counts.copy()
-            trial[kind] += 1
-            if shanten_with_melds(trial, melds) < distance:
-                ukeire += copies
-                types += 1
+    if visible is None:
+        visible = position.visible_counts()
+    if choice.action_type in (ActionType.CHI, ActionType.PON):
+        possible = call_discards(choice, hand)
+        if possible:
+            distance, ukeire, types = min(
+                (hand_shape(hand[:i] + hand[i + 1:], melds, visible)
+                 for i, tile in enumerate(hand) if tile in possible),
+                key=lambda shape: (shape[0], -shape[1], -shape[2]),
+            )
+        else:
+            distance, ukeire, types = hand_shape(hand, melds, visible)
+    else:
+        distance, ukeire, types = hand_shape(hand, melds, visible)
     opened = isinstance(choice, Action) and choice.action_type in (
         ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN,
     )
     return float(distance), ukeire / 20, types / 10, float(opened)
 
 
-def features(position: Position, choices: list[Discard | Action] | None = None) -> np.ndarray:
+def features(position: Position, choices: list[Discard | Action] | None = None, *,
+             legacy: bool = False) -> np.ndarray:
     """返回每个候选动作一行的特征，数组列顺序由 ACTION_COLUMNS 固定。"""
     choices = position.actions if choices is None else choices
     hero = position.players[position.player]
     hand = counts_of(hero.hand)
-    visible = position.visible_counts()
+    threat = ThreatFeatures(position)
+    visible = threat.visible
+    view = TurnView(position, position.player, position.discards)
+    seats = [(position.player + offset) % 4 for offset in (1, 2, 3)]
+    before_distance = shanten_with_melds(hand, len(hero.melds))
+    _, before_ukeire, _ = hand_shape(hero.hand, len(hero.melds), visible) if len(hero.hand) % 3 == 1 else (
+        before_distance, 0, 0,
+    )
     dora = [0] * 34
     for marker in position.indicators:
         dora[next_dora(marker.kind)] += 1
@@ -128,7 +178,10 @@ def features(position: Position, choices: list[Discard | Action] | None = None) 
         consume_counts = [0] * 34
         for uid in consumed:
             consume_counts[_tile_kind(uid)] += 1
-        distance, ukeire, ukeire_types, post_open = post_action_shape(position, choice)
+        after = post_action_hand(position, choice)
+        distance, ukeire, ukeire_types, post_open = post_action_shape(
+            position, choice, view=view, hand=after, visible=visible,
+        )
         post_distance, post_ukeire, post_types = distance, ukeire, ukeire_types
         row = [
             position.live_count / 70, position.kyoku / 8, min(position.honba, 10),
@@ -141,10 +194,25 @@ def features(position: Position, choices: list[Discard | Action] | None = None) 
             int(kind >= 0 and Tile(tile).aka), distance / 4, ukeire, ukeire_types,
             post_open, post_distance / 4, post_ukeire, post_types, int(response),
         ]
-        if len(row) != len(ACTION_COLUMNS):
-            raise RuntimeError(f"动作特征列数错误 {len(row)} != {len(ACTION_COLUMNS)}")
+        if not legacy:
+            candidate = Tile(tile) if kind >= 0 else position.pending_tile
+            row.extend((
+                *[count / 4 for count in counts_of(after)],
+                (distance - before_distance) / 4, ukeire - before_ukeire / 20,
+                isinstance(choice, Discard) and tile == position.draw,
+                post_action_melds(position, choice) / 4,
+                ((position.pending_actor - position.player) % 4 / 3
+                 if position.pending_actor is not None else 0.),
+                *(candidate is not None and threat.guaranteed_safe(seat, candidate) for seat in seats),
+                *(candidate is not None and kind >= 0 and kind < 27 and any(
+                    0 <= kind % 9 + offset < 9 and kind + offset in threat.discarded[seat]
+                    for offset in (-3, 3)) for seat in seats),
+                *(len(position.players[seat].melds) / 4 for seat in seats),
+                *(position.players[seat].riichi for seat in seats),
+            ))
         rows.append(row)
-    return np.asarray(rows, dtype=np.float32)
+    columns = LEGACY_ACTION_COLUMNS if legacy else ACTION_COLUMNS
+    return np.asarray(rows, dtype=np.float32).reshape(-1, len(columns))
 
 
 def labels(choices: list[Discard | Action], shown: Discard | Action) -> np.ndarray:
@@ -157,18 +225,11 @@ def labels(choices: list[Discard | Action], shown: Discard | Action) -> np.ndarr
 
 
 def native_action_score(position: Position, action: Action) -> float:
-    """用公开牌效给未进入弃牌搜索的原生动作一个稳定的初始分数。
-
-    这个分数只用于无动作模型时的回退以及把原生动作放进统一排序。训练好的
-    全动作预测器会在调用方中叠加自己的分数。终局动作在策略入口中直接返回。
-    """
+    """为基线和旧权重提供原生动作的公开牌效评分。"""
     hero = position.players[position.player]
     hand = [tile.uid for tile in hero.hand]
     base = float(shanten_with_melds(hand, len(hero.melds)))
-    consumed = list(action.consume_tiles)
-    if action.action_type in (ActionType.ANKAN, ActionType.KAKAN) and action.tile is not None:
-        consumed.append(action.tile)
-    after = [uid for uid in hand if uid not in consumed]
+    after = post_action_hand(position, action)
     distance = float(shanten_with_melds(after, post_action_melds(position, action))) if after else base
     action_type = action.action_type
     if action_type == ActionType.PASS:
@@ -188,20 +249,18 @@ def native_action_score(position: Position, action: Action) -> float:
 
 def top3_action_features(position: Position,
                          choices: list[Discard | Action] | None = None) -> np.ndarray:
-    """拼接队友 Top3 的 448 维弃牌表示和统一全动作表示。
-
-    原 Top3 网络只为弃牌定义输入。鸣牌、杠和响应动作的 Top3 区域填零，
-    由动作类型、消耗牌、动作后牌效及 ECHO 场况特征承担区分作用。
-    """
+    """保留每个动作的 Top3 公开特征，并追加状态、威胁和动作后牌效。"""
     choices = position.actions if choices is None else choices
     base = features(position, choices)
     top3 = np.zeros((len(choices), 448), dtype=np.float32)
     discards = [choice for choice in choices if isinstance(choice, Discard)]
-    if discards:
-        from opponents.top3 import features as top3_features
+    from opponents.top3 import features as top3_features, public_features
 
-        view = TurnView(position, position.player, discards)
-        encoded = top3_features(view)
+    view = TurnView(position, position.player, discards)
+    public = public_features(view)
+    top3[:, :len(public[0])] = public[0]
+    if discards:
+        encoded = top3_features(view, public=public)
         encoded_by_key = {(Tile(choice.uid).kind, Tile(choice.uid).aka, choice.riichi): row
                           for choice, row in zip(view.actions, encoded, strict=True)}
         for row, choice in zip(top3, choices, strict=True):

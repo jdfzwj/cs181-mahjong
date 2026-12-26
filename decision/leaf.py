@@ -11,7 +11,7 @@ from simulator.rules.scoring import score_win, waits
 from simulator.rules.tiles import Tile, next_dora
 from simulator.settlement import Table
 
-from .actions import post_action_hand, post_action_shape
+from .actions import ACTION_NAMES, action_name, post_action_hand, post_action_shape
 from .predictors import Predictor
 from .state import TurnView
 from .threat import ThreatFeatures
@@ -24,6 +24,8 @@ BASE = (
     "safe_stock", "safe_kinds", "exposed_stock", "suji_stock", "late_safe", *RANK_FEATURES,
 )
 FEATURES = (*BASE, "ready_right", "ready_across", "ready_left")
+ACTION_CONTEXT = tuple(f"action_{name}" for name in ACTION_NAMES)
+FULL_FEATURES = (*BASE, *ACTION_CONTEXT, *FEATURES[-3:])
 EVENTS = ("continue", "hero_win", "hero_deal_in", "opponent_tsumo", "opponent_ron", "draw", "abort")
 
 
@@ -34,6 +36,15 @@ class HandValue:
     ron_value: float = 0.0
     tsumo_value: float = 0.0
     furiten: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ActionCandidate:
+    tile: Tile
+    hand: list[Tile]
+    distance: int
+    ukeire: int
+    accept: tuple[int, ...]
 
 
 class LeafFeatures:
@@ -59,14 +70,13 @@ class LeafFeatures:
                 for off in (-3, 3)) for j in self.riichis)
             self.stock[k] = (safe, not safe and not suji and self.visible[k] <= 2, suji)
 
-    def _native_candidate(self, action: Action):
+    def native_candidate(self, action: Action) -> ActionCandidate:
         hand = post_action_hand(self.pos, action)
         proxy = (self.pos.pending_tile or (Tile(hand[0].uid) if hand else Tile(0)))
-        distance, ukeire, accepted, _ = post_action_shape(self.pos, action)
-        return type("ActionCandidate", (), {
-            "tile": proxy, "hand": hand, "distance": distance,
-            "ukeire": ukeire * 20, "accept": [1] * round(accepted * 10),
-        })()
+        distance, ukeire, accepted, _ = post_action_shape(self.pos, action, hand=hand,
+                                                          visible=self.visible)
+        return ActionCandidate(proxy, hand, int(distance), round(ukeire * 20),
+                               (1,) * round(accepted * 10))
 
     def hand_value(self, action: Choice) -> HandValue:
         if not isinstance(action, Discard):
@@ -102,8 +112,8 @@ class LeafFeatures:
         self.hand_values[action] = result
         return result
 
-    def row(self, action: Choice):
-        c = self.view.describe(action) if isinstance(action, Discard) else self._native_candidate(action)
+    def row(self, action: Choice, *, full: bool = False):
+        c = self.view.describe(action) if isinstance(action, Discard) else self.native_candidate(action)
         hand = self.hand_value(action)
         pos, hero = self.pos, self.hero
         kinds = [t.kind for t in c.hand]
@@ -133,7 +143,7 @@ class LeafFeatures:
         declare = isinstance(action, Discard) and action.riichi
         opened = (not isinstance(action, Discard)
                   and action.action_type in (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN))
-        return (
+        row = (
             self.live, len(hero.river), declare, sum(m.native.opened for m in hero.melds) + opened,
             len(self.riichis), pos.dealer in self.riichis,
             sum(len(p.melds) for p in pos.players) - len(hero.melds),
@@ -144,10 +154,14 @@ class LeafFeatures:
             sum(self.stock.get(k, (False, False, False))[2] for k in kinds),
             (1 - self.live) * len(safe), *self.rank,
         )
+        if full:
+            kind = action_name(action)
+            return (*row, *(kind == name for name in ACTION_NAMES))
+        return row
 
-    def matrix(self, actions, ready):
+    def matrix(self, actions, ready, *, full: bool = False):
         chances = tuple(ready[(self.pos.player + j) % 4] for j in range(1, 4))
-        return np.asarray([(*self.row(a), *chances) for a in actions], dtype=np.float32)
+        return np.asarray([(*self.row(a, full=full), *chances) for a in actions], dtype=np.float32)
 
 
 @dataclass(frozen=True)

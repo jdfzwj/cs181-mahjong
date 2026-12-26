@@ -27,6 +27,11 @@ class TimedPolicy:
         self.action_types: Counter[str] = Counter()
         self._current = None
 
+    def begin_window(self, positions):
+        callback = getattr(self.agent, "begin_window", None)
+        if callback is not None:
+            callback(positions)
+
     def react(self, position: Position) -> Choice:
         start = perf_counter_ns()
         action = self.agent.react(position)
@@ -37,7 +42,6 @@ class TimedPolicy:
             else:
                 name = str(action.action_type).split(".")[-1].lower()
             self.action_types[name] += 1
-        if getattr(self.agent, "active", False):
             view = TurnView.from_position(position)
             self.post_ms.append(self.ms[-1])
             if self._current is None:

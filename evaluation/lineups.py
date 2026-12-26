@@ -63,8 +63,12 @@ def opponent(match, teacher, hero, name, top3):
 
 def record(stats, hero, order):
     fields = ("hero_seat", "hero_rank", "hero_score", "hands", "wins", "deal_ins")
+    switched = stats["post_riichi_hands"]
     return {**{k: stats[k] for k in fields}, "opponents": order,
             "switch_hands": hero.triggered, "switch_ms": hero.times,
+            "switch_wins": sum(hand["win"] for hand in switched),
+            "switch_deal_ins": sum(hand["deal_in"] for hand in switched),
+            "switch_net": sum(hand["net"] for hand in switched),
             "action_types": stats.get("action_types", {})}
 
 
@@ -75,12 +79,12 @@ def play(seed: int, seat: int, order: tuple[str, ...], agent: Policy | None, *,
         raise TypeError("本家策略必须实现 react(position)")
     teacher.open()
     match = Match(seed=seed, rule=GameRule.default_tenhou())
-    hero = TakeoverSeat(match, teacher, agent)
+    hero = TakeoverSeat(match, teacher, agent, seat=seat)
     assignments = {(seat + offset) % 4: rival for offset, rival in enumerate(order, 1)}
     opponents = [opponent(match, teacher, hero, rival, top3) for _, rival in sorted(assignments.items())]
     stats = play_match(match, hero, opponents, hero_seat=seat)
     prefix = hero.first_prefix
-    opening = (prefix is not None, prefix if prefix is not None else match.env.mjai_log)
+    opening = (prefix is not None, prefix if prefix is not None else match.public_trace())
     return record(stats, hero, order), opening
 
 
@@ -123,6 +127,9 @@ def policy_stats(rows, ranks, seeds):
         win_rate=sum(row["wins"] for row in rows) / hands,
         deal_in_rate=sum(row["deal_ins"] for row in rows) / hands,
         hands=hands, switch_hands=switch_hands, switch_rate=switch_hands / hands,
+        switch_win_rate=sum(row["switch_wins"] for row in rows) / switch_hands if switch_hands else None,
+        switch_deal_in_rate=sum(row["switch_deal_ins"] for row in rows) / switch_hands if switch_hands else None,
+        switch_mean_net=sum(row["switch_net"] for row in rows) / switch_hands if switch_hands else None,
         action_types=dict(action_types),
         timing=timing([ms for row in rows for ms in row["switch_ms"]], {}),
     )
@@ -164,8 +171,8 @@ def main():
     parser.add_argument("--workers", type=int, default=20)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     args = parser.parse_args()
-    if args.start < 0 or args.seeds < 2 or args.workers < 1:
-        parser.error("需要非负起始种子、至少两个种子和正数进程数")
+    if args.start < 0 or args.seeds < 1 or args.workers < 1:
+        parser.error("需要非负起始种子、至少一个种子和正数进程数")
     try:
         options = policy_options(args.policy_options)
         resolve_factory(args.policy_loader)
@@ -176,6 +183,7 @@ def main():
     hero = dict(loader=args.policy_loader, checkpoint=str(args.checkpoint) if args.checkpoint else None,
                 options=options)
     setup = dict(
+        evaluation="full-action-after-single-riichi",
         seeds=[seed for _, seed in jobs], workers=args.workers, device=args.device, rules="tenhou",
         echo=hero, top3=str(args.top3), top3_actions=str(args.top3_actions) if args.top3_actions else None,
         opponents=list(OPPONENTS), hero_policies=list(HEROES),
