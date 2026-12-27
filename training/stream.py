@@ -4,7 +4,7 @@ import numpy as np
 
 from decision.predictors import load_predictor
 from decision.events import ROLES
-from decision.leaf import EVENTS
+from decision.leaf import EVENTS, FULL_FEATURES
 from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_CONTEXTS
 from decision.value import RANK_UTILITY
 
@@ -66,6 +66,7 @@ def targets(path, ready, rank):
     with np.load(path) as data:
         rows, t, r = data["leaf"], data["tenpai"], data["rank"]
         x = rows[:, :-3].copy()
+        x[:, FULL_FEATURES.index("post_menzen")] = (x[:, 3] == 0).astype(x.dtype)
         indices = x[:, -3:].astype(int)
         p = np.ones(len(t) + 1)
         p[:-1] = ready.predict(t[:, :-1])[:, 1]
