@@ -6,6 +6,7 @@ play_match 只计时受测策略的 react 调用。对手打出立直宣言牌�
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from time import perf_counter_ns
 
