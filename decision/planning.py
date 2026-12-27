@@ -389,14 +389,14 @@ class PlanningDiscard(DiscardPolicy):
                     game, learned, values, search.forecast(rows), point_leaves=point_values,
                 )
                 if search.outcomes_points is not None:
-                    rank_values, point_values = [], []
+                    rank_values, expected_points = [], []
                     for rank_leaf, point_leaf, transition in zip(values, point_values, transitions, strict=True):
                         rank_transition, point_transition = transition
                         _, continuing, terminal, _ = rank_transition
                         _, point_continuing, point_terminal, _ = point_transition
                         rank_values.append(terminal + continuing * rank_leaf)
-                        point_values.append(point_terminal + point_continuing * point_leaf)
-                    values = rank_values
+                        expected_points.append(point_terminal + point_continuing * point_leaf)
+                    values, point_values = rank_values, expected_points
                 else:
                     values = [terminal + continuing * value
                               for value, (_, continuing, terminal, _) in zip(values, transitions, strict=True)]
