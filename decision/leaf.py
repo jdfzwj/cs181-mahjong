@@ -141,8 +141,9 @@ class LeafFeatures:
             distinct = sum(count > 0 for count in counts.values())
             pairs = sum(count >= 2 for count in counts.values())
             chiitoi = 6 - pairs + max(0, 7 - distinct)
+        post_menzen = current_menzen and not opened
         return (
-            int(not opened), int(current_menzen and opened),
+            int(post_menzen), int(current_menzen and opened),
             int(any(isinstance(choice, Discard) and choice.riichi for choice in self.view.actions)),
             len(hand) / 14, sum(safe_by_seat),
             len(set().union(*(set(values) for values in safe_kinds_by_seat))) / 34
