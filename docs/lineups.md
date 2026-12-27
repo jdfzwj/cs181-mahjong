@@ -17,7 +17,28 @@
 
 当前源码的 ECHO 接收完整 `Position.actions`，对弃牌、追立、吃、碰、杠、和牌、流局和跳过统一比较。当前主线固定为 D1，顺位效用叠加按局次衰减的小局得点项。历史表中仍保留旧版策略和 D2 结果，不能直接当作当前 v5 特征权重的实战结果。
 
-## 三家 Mortal 对照结果
+## ECHO v5 · 三家 Mortal，64 个种子
+
+使用种子 `181913001–181913064`，每种策略轮换四席，共 1,024 场半庄。每组 256 场中有 255 场触发接管。ECHO 使用 82 维叶子特征、混合事件模型和按局次衰减的得点权重。12 个进程完成对局用时约 400 秒。
+
+| 本家 | 平均顺位 | 四位率 | 平均终局点数 | 平均净得点 | 接管小局 | 接管和牌率 | 接管放铳率 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ECHO | 2.586 | 30.08% | 23,556 | −1,444 | 1,374 | 12.01% | 13.61% |
+| Mortal | 2.500 | 25.00% | 25,000 | 0 | 1,349 | 14.08% | 10.97% |
+| Top3 | 2.578 | 25.39% | 23,960 | −1,040 | 1,321 | 13.10% | 11.73% |
+| Greedy | 2.801 | 37.50% | 21,192 | −3,808 | 1,351 | 15.25% | 27.46% |
+
+| ECHO 减对照 | 平均顺位差及 95% 区间，越低越好 | 平均终局点数差及 95% 区间，越高越好 |
+|---|---:|---:|
+| Mortal | +0.086 [−0.020, +0.195] | −1,444 [−2,804, −108] |
+| Top3 | +0.008 [−0.121, +0.141] | −404 [−2,077, +1,200] |
+| Greedy | −0.215 [−0.371, −0.066] | +2,364 [+572, +4,226] |
+
+ECHO 对 Greedy 的顺位和得点优势均有配对区间支持。相对 Mortal，终局点数较低，顺位差区间跨零。相对 Top3，两项区间均跨零。这轮与旧版使用不同种子，无法据此归因单项改动的收益。
+
+首次行动为一向听时，ECHO 的 545 局平均净得点为 −1,662，和牌率 7.71%，放铳率 13.94%。Mortal 的 549 局分别为 −996、10.93% 和 9.84%。接管后 ECHO 共吃碰 412 次，Mortal 为 148 次。两组后续局面会随策略分化，动作计数只能用于定位值得复查的决策。ECHO 共决策 7,853 次，P50 / P95 为 19.85 / 52.55 毫秒，6 次超过 100 毫秒。
+
+## 历史三家 Mortal 对照结果（24 个种子）
 
 沿用混合桌的 24 个种子（`181912001–181912024`）、席位和权重，本家从对手打出宣言牌后开始接管。每组 96 场，共 384 场半庄。四家 Mortal 对照逐种子核对四席顺位，每个种子都恰好得到一次一至四位。
 
@@ -208,15 +229,19 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THRE
   --output data/full-action/wider-leaf
 ```
 
-以下命令运行三家 Mortal 的对照。24 个种子对应每种本家策略 96 场半庄。历史四阵容的逐场结果位于 `data/lineups-r1/`。
+以下命令使用 v5 基础权重和已提取的分片生成混合权重，再运行 64 种子的三家 Mortal 对照。已有混合权重时从编译推理库开始。逐场结果保存在输出目录的 `rows/` 中。
 
 ```bash
-c++ -O3 -shared -fPIC decision/forest.cpp -o data/forest.so
+.venv/bin/python -m training.event_study \
+  --input data/echo-v5/features --checkpoint data/echo-v5/model/planning.json.gz \
+  --output data/echo-v5/event-study --refit-event \
+  --checkpoint-output data/echo-v5/model/planning-event-blend.json.gz
+c++ -O3 -shared -fPIC decision/forest.cpp -o data/echo-v5/forest.so
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 RAYON_NUM_THREADS=1 \
-  CS181_FOREST=data/forest.so .venv/bin/python -m evaluation.lineups \
+  CS181_FOREST=data/echo-v5/forest.so .venv/bin/python -m evaluation.lineups \
   --policy-loader decision.planning:load_echo_factory \
-  --checkpoint data/full-action/wider-leaf/planning.json.gz \
-  --top3-actions data/full-action/model/top3-action.json.gz \
-  --start 181912001 --seeds 24 --workers 12 \
-  --root data/validation-mortal/reach-discard-wider-24
+  --checkpoint data/echo-v5/model/planning-event-blend.json.gz \
+  --top3-actions data/models/top3-action.json.gz \
+  --start 181913001 --seeds 64 --workers 12 \
+  --root data/validation-mortal/v5-64
 ```
