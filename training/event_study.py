@@ -107,11 +107,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True, help="诊断报告目录")
     parser.add_argument("--refit-event", action="store_true",
                         help="只重训事件 Logistic 和提升树候选")
+    parser.add_argument("--checkpoint-output", type=Path,
+                        help="按验证集选中的事件模型写出新 checkpoint")
     parser.add_argument("--rounds", type=int, default=36)
     parser.add_argument("--block-size", type=int, default=4_000_000)
     args = parser.parse_args()
     if min(args.rounds, args.block_size) < 1:
         parser.error("训练轮数和批大小必须为正")
+    if args.checkpoint_output and not args.refit_event:
+        parser.error("--checkpoint-output 需要同时启用 --refit-event")
     with (args.input / "manifest.json").open() as stream:
         manifest = json.load(stream)
     partitions = {
@@ -190,6 +194,22 @@ def main() -> None:
     }
     args.output.mkdir(parents=True, exist_ok=True)
     save(args.output / "metrics.json", report)
+    if args.checkpoint_output:
+        if selected in candidates:
+            selected_payload = candidates[selected]
+        elif selected == "logistic_hist_blend":
+            weight = reports[selected]["parameters"]["hist_weight"]
+            selected_payload = {
+                "kind": "ensemble",
+                "data": {
+                    "models": [candidates["logistic"], candidates["hist"]],
+                    "counts": [1.0 - weight, weight],
+                },
+            }
+        else:
+            parser.error(f"当前不能写出选中的事件模型 {selected}")
+        checkpoint["models"]["event"] = selected_payload
+        save(args.checkpoint_output, checkpoint)
     print(json.dumps({
         "selected": selected,
         "validation": {name: row["validation"]["log_loss"] for name, row in reports.items()},
