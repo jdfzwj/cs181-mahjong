@@ -60,12 +60,15 @@ def extract(job):
     if cached is not None:
         with np.load(cached) as data:
             meta = json.loads(str(data["meta"]))
-            if [g.deal for g in games] != [row[0] for row in meta["games"]]:
-                raise ValueError(f"风险分片与当前半庄不一致 {cached}")
-            columns["danger"].append(data["danger"])
-        for name in ("decisions", "observed_ron", "missed_observed_ron", "candidates",
-                     "positive", "invalid_replay_hands"):
-            stats[name] = meta["stats"].get(name, 0)
+            matches = [g.deal for g in games] == [row[0] for row in meta["games"]]
+            if matches:
+                columns["danger"].append(data["danger"])
+                for name in ("decisions", "observed_ron", "missed_observed_ron", "candidates",
+                             "positive", "invalid_replay_hands"):
+                    stats[name] = meta["stats"].get(name, 0)
+            else:
+                stats["danger_cache_miss"] += 1
+                cached = None
     for g in games:
         sample = samples_from_game(g, include_threat=cached is None)
         stats.update(sample.stats)
