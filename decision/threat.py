@@ -13,7 +13,7 @@ import numpy as np
 from simulator.rules.tiles import Tile, is_terminal_or_honor, next_dora
 from simulator import Position
 
-from .predictors import Predictor
+from .predictors import BinaryCalibration, Predictor
 
 SEAT_FEATURES = (
     "live", "late", "discards", "opened", "opened_late", "concealed_kan", "edge_early", "edge_recent",
@@ -50,8 +50,12 @@ class ThreatFeatures:
         opened = sum(meld.native.opened for meld in who.melds)
         progress = 1 - min(70, max(0, pos.live_count)) / 70
         last = who.last_tedashi
-        last_index = next((age for age, row in enumerate(reversed(who.river))
-                           if last is not None and row.tile.uid == last.uid), None)
+        tedashi_index = pos.history.last_tedashi_index[seat]
+        if tedashi_index >= 0 and pos.history.river_lengths[seat] == num:
+            last_index = num - tedashi_index - 1
+        else:
+            last_index = next((age for age, row in enumerate(reversed(who.river))
+                               if last is not None and row.tile.uid == last.uid), None)
         suits = [sum(t // 9 == suit for t in kinds) for suit in range(3)]
         result = (
             1 - progress, max(progress - 0.6, 0), num / 18, opened, opened * progress,
@@ -115,7 +119,8 @@ class ThreatModel:
     def __init__(self, tenpai: Predictor, ron: Predictor):
         self.tenpai, self.ron = tenpai, ron
 
-    def estimate(self, pos: Position, tiles: list[Tile]) -> tuple[np.ndarray, np.ndarray]:
+    def estimate(self, pos: Position, tiles: list[Tile], *,
+                 use_calibration: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """返回绝对座次排列的听牌概率和候选牌 × 座次的可荣和概率。"""
         features = ThreatFeatures(pos)
         seats = [seat for seat in range(4) if seat != pos.player]
@@ -129,7 +134,10 @@ class ThreatModel:
         probabilities = np.zeros((len(representatives), 4))
         if indices:
             x = [features.danger(seat, representatives[i]) for i, seat in indices]
-            conditional = self.ron.predict(x)[:, 1]
+            predictor = self.ron
+            if not use_calibration and isinstance(predictor, BinaryCalibration):
+                predictor = predictor.model
+            conditional = predictor.predict(x)[:, 1]
             i, seat = zip(*indices)
             probabilities[i, seat] = ready[list(seat)] * conditional
         lookup = {key: i for i, key in enumerate(distinct)}

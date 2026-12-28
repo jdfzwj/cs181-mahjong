@@ -115,6 +115,9 @@ def load_predictor(payload: dict, columns: int, classes: int | None = None):
     if kind == "binary_calibration" and classes == 2:
         return BinaryCalibration(load_predictor(data["predictor"], columns, classes),
                                  data["group_column"], data["curves"], columns)
+    if kind == "probability_temperature" and classes:
+        return ProbabilityTemperature(load_predictor(data["predictor"], columns, classes),
+                                      data["temperature"])
     raise ValueError(f"未知预测器 {kind}")
 
 
@@ -125,6 +128,15 @@ class Ensemble:
 
     def predict(self, x):
         return sum(w * m.predict(x) for w, m in zip(self.weights, self.models, strict=True))
+
+
+@dataclass(frozen=True)
+class ProbabilityTemperature:
+    model: Predictor
+    temperature: float
+
+    def predict(self, features):
+        return softmax(np.log(self.model.predict(features).clip(1e-12)) / self.temperature)
 
 
 class ProjectedClasses:

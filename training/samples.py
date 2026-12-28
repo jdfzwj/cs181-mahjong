@@ -15,6 +15,8 @@ from riichienv import Action, ActionType, HandEvaluator
 from riichienv.convert import mjai_to_tid, tid_to_mjai
 
 from decision.actions import TOP3_ACTION_COLUMNS, labels as action_labels, top3_action_features
+from decision.events import (CALL_ACTIONS, CALL_PRIORITY, RESPONSE_FEATURES,
+                             RESPONSE_VALUE_FEATURES, response_features, response_value_features)
 from decision.leaf import LeafFeatures
 from decision.payment import base_from_result, base_payment_features
 from decision.state import TurnView
@@ -41,6 +43,8 @@ class Samples:
     stats: dict[str, int]
     leaves: list[tuple]
     top3_actions: np.ndarray
+    response: np.ndarray
+    response_value: np.ndarray
 
 
 def _waits(env, seat: int) -> set[int]:
@@ -86,12 +90,12 @@ def _capture(record: RecordedHand, env, game, shown, _, index):
     return threat, len(actual), len(missed)
 
 
-def samples_from_game(log: GameLog, *, include_threat: bool = True) -> Samples:
+def samples_from_game(log: GameLog, *, include_threat: bool = True, include_top3: bool = True) -> Samples:
     stats = Counter(matches=1)
     leaves = []
     top3_action_rows = []
     action_group_offset = 0
-    threat, tenpai, rank_data, rows, amounts = [], [], [], [], []
+    threat, tenpai, rank_data, rows, amounts, response, response_value = [], [], [], [], [], [], []
     try:
         hands = list(iter_hands(log.events))
         if not hands:
@@ -108,14 +112,16 @@ def samples_from_game(log: GameLog, *, include_threat: bool = True) -> Samples:
             rank_data.extend((*rank_features(record.start, seat), final[seat] - 1) for seat in range(4))
             try:
                 (top3_blocks, payment_rows, action_tenpai,
-                 action_leaves, action_events) = _action_rows(
-                    hand, action_group_offset, len(tenpai), record, h, final, h + 1 < len(hands),
+                 action_leaves, action_events, arbitration, blocked_values) = _action_rows(
+                    hand, action_group_offset, len(tenpai), record, h, final, h + 1 < len(hands), include_top3,
                 )
                 top3_action_rows.extend(top3_blocks)
                 amounts.extend(payment_rows)
                 tenpai.extend(action_tenpai)
                 leaves.extend(action_leaves)
                 rows.extend(action_events)
+                response.extend(arbitration)
+                response_value.extend(blocked_values)
                 action_group_offset += 4 * (len(hand) + 1)
             except (ParseError, ValueError, KeyError):
                 stats["invalid_action_hands"] += 1
@@ -140,33 +146,60 @@ def samples_from_game(log: GameLog, *, include_threat: bool = True) -> Samples:
         np.asarray(tenpai, dtype=np.float32).reshape(-1, len(SEAT_FEATURES) + 1),
         np.asarray(rank_data, dtype=np.float32).reshape(-1, len(RANK_FEATURES) + 1),
         rows, amounts, dict(stats), leaves, top3_action_matrix,
+        np.asarray(response, dtype=np.float32).reshape(-1, len(RESPONSE_FEATURES) + 1),
+        np.asarray(response_value, dtype=np.float32).reshape(-1, len(RESPONSE_VALUE_FEATURES) + 1),
     )
 
 
 def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
                  record: RecordedHand, hand_index: int, final: tuple[int, ...],
-                 has_following: bool):
+                 has_following: bool, include_top3: bool):
     """回放一局并将每个公开动作窗口展平为候选行和一个选择标签。"""
     top3_rows, payments = [], []
-    tenpai_rows, leaf_rows, event_rows, windows = [], [], [], []
+    tenpai_rows, leaf_rows, event_rows, windows, arbitration, blocked_values = [], [], [], [], [], []
     last_choice = {}
+    bases = {}
+
+    def on_response(position, index, following):
+        player = position.player
+        last_choice[player] = index
+        kind = following.get("type")
+        if kind not in ("tsumo", "ryukyoku", *CALL_PRIORITY):
+            return
+        rival = following.get("actor")
+        priority = CALL_PRIORITY.get(kind, 0)
+        source = position.pending_actor
+        for action in position.actions:
+            if not isinstance(action, Action) or action.action_type not in CALL_ACTIONS:
+                continue
+            own = CALL_PRIORITY[str(action.action_type).split(".")[-1].lower()]
+            if rival == player and priority and priority != own:
+                continue
+            blocked = bool(rival != player and priority and
+                           (priority, -((rival - source) % 4)) > (own, -((player - source) % 4)))
+            arbitration.append((*response_features(position, action), blocked))
+            if blocked:
+                blocked_values.append((*response_value_features(position, action), 2.5 - final[player]))
 
     def collect(env, position, choices, shown, event, index, active):
         if isinstance(shown, Action) and shown.action_type in (ActionType.RON, ActionType.TSUMO):
-            payments.extend(_payment_samples(position, shown, event))
+            samples = _payment_samples(position, shown, event)
+            if samples:
+                bases[position.player] = samples[0][-1]
+                payments.extend(samples)
         if not active or len(choices) < 2:
             return None
         player = position.player
         last_choice[player] = index
-        target = action_labels(choices, shown)
-        group = np.full(len(choices), group_offset + 4 * index + player, dtype=np.int64)
-        top3_matrix = top3_action_features(position, choices)
         terminal = isinstance(shown, Action) and shown.action_type in (
             ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI,
         )
         immediate = (isinstance(shown, Discard) and record.closing_discard == index
                      and any(target == player and winner != player for winner, target in record.winners))
-        if not terminal and not immediate:
+        immediate_response_win = (isinstance(shown, Action) and shown.action_type == ActionType.PASS
+                                  and record.winners and record.closing_discard == index)
+        call_with_followup = isinstance(shown, Action) and shown.action_type in (ActionType.CHI, ActionType.PON)
+        if not terminal and not immediate and not immediate_response_win and not call_with_followup:
             threat = ThreatFeatures(position)
             unknown_indices = [-1, -1, -1]
             for relative, seat in enumerate((position.player + i) % 4 for i in (1, 2, 3)):
@@ -176,18 +209,61 @@ def _action_rows(hand: list[dict], group_offset: int, tenpai_offset: int,
                 tenpai_rows.append((*threat.seat(seat), bool(_waits(env, seat))))
             view = TurnView.from_position(position)
             leaf_features = LeafFeatures(view, threat)
-            values = leaf_features.row(shown, full=True, extended=True)
+            values = leaf_features.row(shown, full=True, extended=True, corrected=True)
             next_hand = (hand_index + 1) * 4 + player if has_following else -1
             leaf_rows.append((*values, *unknown_indices,
                               (record.result.scores[position.player] - position.scores[position.player]) / 1000,
                               next_hand, 2.5 - final[position.player]))
-            windows.append((player, index, record.payment(position, index)))
-        return np.column_stack((top3_matrix, group, target))
+            windows.append((position, index, record.payment(position, index)))
+        if include_top3:
+            target = action_labels(choices, shown)
+            group = np.full(len(choices), group_offset + 4 * index + player, dtype=np.int64)
+            return np.column_stack((top3_action_features(position, choices), group, target))
+        return None
 
-    for block in replay_actions_before_events(hand, collect, active_only=True):
+    for block in replay_actions_before_events(hand, collect, active_only=True, on_response=on_response):
         top3_rows.append(block)
-    event_rows.extend((payment, last_choice[seat] == index) for seat, index, payment in windows)
-    return top3_rows, payments, tenpai_rows, leaf_rows, event_rows
+    for position, index, payment in windows:
+        soon = last_choice[position.player] == index
+        event_rows.append((payment, soon))
+        if soon and payment.kind == "win":
+            for winner, target in record.winners:
+                if winner in bases:
+                    payer = None if winner == target else target
+                    payments.append((*base_payment_features(position, winner, payer, None), bases[winner]))
+    return top3_rows, payments, tenpai_rows, leaf_rows, event_rows, arbitration, blocked_values
+
+
+def blocked_response_values_from_game(log: GameLog) -> tuple[np.ndarray, int]:
+    """提取候选鸣牌被更高优先级动作截断时的最终顺位标签。"""
+    hands = list(iter_hands(log.events))
+    if not hands:
+        raise ParseError("半庄没有小局")
+    starts = [start_table(hand[0]) for hand in hands]
+    settled = [settle_hand(hand, starts[i + 1] if i + 1 < len(hands) else None)
+               for i, hand in enumerate(hands)]
+    final = ranks(final_scores(settled[-1]))
+    rows = []
+    for hand in hands:
+        def on_response(position, _, following):
+            player = position.player
+            rival = following.get("actor")
+            priority = CALL_PRIORITY.get(following.get("type"), 0)
+            source = position.pending_actor
+            for action in position.actions:
+                if not isinstance(action, Action) or action.action_type not in CALL_ACTIONS:
+                    continue
+                own = CALL_PRIORITY[str(action.action_type).split(".")[-1].lower()]
+                blocked = bool(rival != player and priority and
+                               (priority, -((rival - source) % 4)) > (own, -((player - source) % 4)))
+                if blocked:
+                    rows.append((*response_value_features(position, action), 2.5 - final[player]))
+
+        def ignore_action(*_):
+            return None
+
+        replay_actions_before_events(hand, ignore_action, active_only=True, on_response=on_response)
+    return np.asarray(rows, dtype=np.float32).reshape(-1, len(RESPONSE_VALUE_FEATURES) + 1), len(hands)
 
 
 def _payment_samples(position, shown: Action, event: dict) -> list[tuple]:
@@ -206,8 +282,7 @@ def _payment_samples(position, shown: Action, event: dict) -> list[tuple]:
     dealer = winner == position.dealer
     base = base_from_result(result, tsumo=tsumo, dealer=dealer)
     payer = None if tsumo else event["target"]
-    samples = [(*base_payment_features(position, winner, payer, candidate), base)
-               for candidate in (None, Tile(tile))]
+    samples = [(*base_payment_features(position, winner, payer, Tile(tile)), base)]
     if position.players[winner].riichi:
         public = visible_win(position, shown)
         if public.is_win:

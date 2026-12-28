@@ -59,7 +59,7 @@ def play(
     if teacher is None:
         teacher = MortalTeacher()
     teacher.open()
-    match = Match(seed=seed)
+    match = Match(seed=seed, rule=GameRule.default_tenhou())
     opponents = [MortalSeat(match, teacher) for _ in range(3)]
     stats = play_match(match, agent, opponents, hero_seat=hero_seat)
     return {

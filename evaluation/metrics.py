@@ -74,6 +74,27 @@ def _outcomes(hands: list[dict]) -> dict:
     }
 
 
+def deal_in_risk_calibration(hands: list[dict]) -> dict:
+    """比较逐次弃牌风险累积后的预测放铳概率与该局实际是否放铳。"""
+    rows = [hand for hand in hands if hand.get("risk_decisions", 0)]
+    if not rows:
+        return {"hands": 0, "predicted_rate": None, "observed_rate": None,
+                "brier": None, "bins": []}
+    predicted = np.asarray([1 - hand["risk_survival"] for hand in rows], dtype=float)
+    observed = np.asarray([hand["deal_in"] for hand in rows], dtype=float)
+    bins = []
+    for low, high in zip((0, .05, .10, .20, .40, .60, .80),
+                         (.05, .10, .20, .40, .60, .80, 1.01), strict=True):
+        selected = (predicted >= low) & (predicted < high)
+        if selected.any():
+            bins.append({"low": low, "high": min(high, 1), "hands": int(selected.sum()),
+                         "predicted": float(predicted[selected].mean()),
+                         "observed": float(observed[selected].mean())})
+    return {"hands": len(rows), "predicted_rate": float(predicted.mean()),
+            "observed_rate": float(observed.mean()),
+            "brier": float(np.mean((predicted - observed) ** 2)), "bins": bins}
+
+
 def group_hands(hands: list[dict]) -> dict:
     """按首次接管时的公开场况汇总接管小局。"""
     groups = defaultdict(lambda: defaultdict(list))
@@ -104,6 +125,7 @@ def summarize(rows: list[dict]) -> dict:
         "post_riichi": {
             **_outcomes(post),
             "trigger_rate": len(post) / hands,
+            "deal_in_risk_calibration": deal_in_risk_calibration(post),
             "groups": group_hands(post),
         },
     }

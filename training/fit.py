@@ -10,15 +10,17 @@ from pathlib import Path
 from decision.events import ROLES
 from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS
 from decision.leaf import EVENTS
-from decision.model import PlanningModel, schema_v5
+from decision.model import PlanningModel, load_leaf_value, schema_v7
 from decision.predictors import load_predictor
 from replay.houou import ml_split
 
 from .extract import PARTS, digest
-from .stream import read, train, measure, payment_support, targets
+from .event_study import _rows, calibrated_candidates
+from .stream import blocks, read, train, train_trees, measure, payment_support, targets
 
 CLASSES = {"tenpai": 2, "rank": 4, "ron": 2, "pay": len(BASE_POINTS),
-           "points": None, "value": None, "event": len(EVENTS), "roles": len(ROLES)}
+           "points": None, "value": None, "event": len(EVENTS), "roles": len(ROLES),
+           "response": 2, "reach": 16, "response_value": None}
 
 
 def save(path, obj):
@@ -43,9 +45,22 @@ def main():
     root, out = args.input, args.output
     out.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((root / "manifest.json").read_text())
-    setup = dict(manifest=digest(root / "manifest.json"), source=json.loads((root / "config.json").read_text()),
-                 rounds=args.rounds, block_size=args.block_size, features=schema_v5(),
+    source = json.loads((root / "config.json").read_text())
+    if source.get("version") != 16:
+        parser.error("v7 训练需要包含鸣牌截断价值的新回放分片")
+    if args.top3_action_epochs > 0 and not source.get("top3"):
+        parser.error("Top3 训练需要含动作候选的分片")
+    setup = dict(manifest=digest(root / "manifest.json"), source=source,
+                 rounds=args.rounds, block_size=args.block_size, features=schema_v7(),
+                 reuse_ron=digest(args.reuse_ron) if args.reuse_ron else None,
                  top3=args.top3.name, top3_epochs=args.top3_action_epochs)
+    if args.reuse_ron:
+        prior_setup = args.reuse_ron.parent / "setup.json"
+        if not prior_setup.is_file():
+            parser.error("复用危险度权重需要同目录的 setup.json")
+        previous = json.loads(prior_setup.read_text())
+        if any(previous.get(key) != setup[key] for key in ("manifest", "features")):
+            parser.error("危险度权重与当前回放或分区不同")
     if (out / "setup.json").exists() and json.loads((out / "setup.json").read_text()) != setup:
         parser.error("本次训练与已有缓存不同")
     save(out / "setup.json", setup)
@@ -76,9 +91,13 @@ def main():
             return json.loads(file.read_text())
         classes = CLASSES[name]
         d = read(paths[0], name)[0].shape[1]
-        model_block_size = min(args.block_size, 250000) if name in ("pay", "roles") else args.block_size
+        model_block_size = min(args.block_size, 250000) if name in ("pay", "roles", "reach") else args.block_size
         candidates = train(paths, name, classes, rounds=args.rounds, block_size=model_block_size)
-        metrics = {k: measure(val, name, load_predictor(m, d, classes), classes,
+        selection = val
+        if name == "event" and len(val) > 1:
+            candidates.update(calibrated_candidates(candidates, *_rows(val[::2])))
+            selection = val[1::2]
+        metrics = {k: measure(selection, name, load_predictor(m, d, classes), classes,
                               support=support if name == "pay" else None)
                    for k, m in candidates.items()}
         criterion = "log_loss" if classes else "rmse"
@@ -107,17 +126,32 @@ def main():
         print("fold", fold, "targets", flush=True)
     for path in val + holdout:
         targets(path, ready, rank)
-    for name in ("points", "value", "event", "ron", "roles", "pay"):
+    for name in ("points", "value", "event", "ron", "roles", "pay", "response", "response_value", "reach"):
         select(name)
+    residual_file = out / "value-residual.json"
+    if residual_file.exists():
+        residual = json.loads(residual_file.read_text())
+    else:
+        correction = train_trees(blocks(fit, "residual", args.block_size), "value_residual", None,
+                                 rounds=max(72, args.rounds), max_leaf_nodes=31, max_depth=8)
+        residual = dict(kind="rank_residual", data=dict(correction=correction))
+        save(residual_file, residual)
+    value = report["models"]["value"]
+    residual_metrics = measure(val, "value", load_leaf_value(residual, rank), None)
+    if residual_metrics["rmse"] <= value["validation"][value["selected"]]["rmse"]:
+        value["selected"] = "residual"
+        models["value"] = residual
+    value["validation"]["residual"] = residual_metrics
     for name, classes in CLASSES.items():
         info = report["models"][name]
-        pred = load_predictor(models[name], info["columns"], classes)
+        pred = (load_leaf_value(models[name], rank) if name == "value" else
+                load_predictor(models[name], info["columns"], classes))
         info["holdout"] = measure(holdout, name, pred, classes, support=support if name == "pay" else None)
     values = [[point for point, keep in zip(BASE_POINTS, row, strict=True) if keep] for row in support]
     report["models"]["pay"]["supported"] = values
     models["payment"] = dict(model=models.pop("pay"), values=BASE_POINTS, supported=values,
                              columns=len(BASE_PAYMENT_COLUMNS))
-    save(out / "planning.json.gz", dict(version=5, training=setup, features=schema_v5(), models=models))
+    save(out / "planning.json.gz", dict(version=7, training=setup, features=schema_v7(), models=models))
     if args.top3_action_epochs > 0:
         from .top3_action import fit as fit_top3_action
 
@@ -132,8 +166,8 @@ def main():
             save(relu_path, relu)
             save(relu_metrics, results)
         report["models"]["top3_action"] = json.loads(relu_metrics.read_text())
-    save(out / "metrics.json", report)
     PlanningModel.load(out / "planning.json.gz")
+    save(out / "metrics.json", report)
     print("权重和报告已保存", out, flush=True)
 
 

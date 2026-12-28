@@ -9,9 +9,9 @@ from pathlib import Path
 
 from .events import EventModel
 from .actions import ACTION_COLUMNS, LEGACY_ACTION_COLUMNS
-from .events import ROLES
+from .events import RESPONSE_FEATURES, RESPONSE_VALUE_FEATURES, ROLES
 from .leaf import (LEGACY_FULL_FEATURES, LeafModel, RankResidual, FEATURES,
-                   FULL_FEATURES, EVENTS)
+                   FULL_FEATURES, V5_FULL_FEATURES, EVENTS)
 from .payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_COLUMNS, BasePaymentModel, PaymentModel
 from .predictors import Logistic, Predictor, load_predictor
 from .threat import DANGER_FEATURES, SEAT_FEATURES, ThreatModel
@@ -37,14 +37,19 @@ class PlanningModel:
     action: Predictor | None = None
     payment: PaymentModel | BasePaymentModel | None = None
     roles: Predictor | None = None
+    response: Predictor | None = None
+    reach: Predictor | None = None
+    response_value: Predictor | None = None
 
     @classmethod
     def load(cls, path: str | Path) -> PlanningModel:
         with open_model(Path(path), "rt") as stream:
             data = json.load(stream)
-        if data["version"] == 5:
-            if data["features"] != schema_v5():
-                raise ValueError("ECHO v5 特征定义不一致")
+        if data["version"] in (5, 6, 7):
+            corrected = data["version"] in (6, 7)
+            schema = {5: schema_v5, 6: schema_v6, 7: schema_v7}[data["version"]]()
+            if data["features"] != schema:
+                raise ValueError(f"ECHO v{data['version']} 特征定义不一致")
             models = data["models"]
             rank = load_predictor(models["rank"], len(RANK_FEATURES), 4)
             leaf_value = load_leaf_value(models["value"], rank, len(FULL_FEATURES))
@@ -56,10 +61,14 @@ class PlanningModel:
                 LeafModel(load_predictor(models["points"], len(FULL_FEATURES)),
                           leaf_value,
                           load_predictor(models["event"], len(FULL_FEATURES), len(EVENTS)),
-                          extended=True),
+                          extended=True, corrected=corrected),
                 None,
                 BasePaymentModel.load(models["payment"]),
                 load_predictor(models["roles"], len(FULL_FEATURES) + len(EVENTS) - 1, len(ROLES)),
+                load_predictor(models["response"], len(RESPONSE_FEATURES), 2) if corrected else None,
+                load_predictor(models["reach"], len(FULL_FEATURES), 16) if corrected else None,
+                load_predictor(models["response_value"], len(RESPONSE_VALUE_FEATURES))
+                if data["version"] == 7 else None,
             )
         if data["version"] == 4:
             if data["features"] != schema_v4():
@@ -132,6 +141,14 @@ def schema_v4():
 
 
 def schema_v5():
-    return {**schema_v2(), "leaf": list(FULL_FEATURES), "action": list(ACTION_COLUMNS),
+    return {**schema_v2(), "leaf": list(V5_FULL_FEATURES), "action": list(ACTION_COLUMNS),
             "payment": list(BASE_PAYMENT_COLUMNS),
             "base_points": list(BASE_POINTS), "roles": [list(role) for role in ROLES]}
+
+
+def schema_v6():
+    return {**schema_v5(), "leaf": list(FULL_FEATURES), "response": list(RESPONSE_FEATURES)}
+
+
+def schema_v7():
+    return {**schema_v6(), "response_value": list(RESPONSE_VALUE_FEATURES)}

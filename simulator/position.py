@@ -109,10 +109,16 @@ class Position:
         for seat, who in enumerate(hands):
             who.riichi = obs.riichi_declared[seat]
             tedashi = obs.last_tedashis[seat]
+            tracked = history.river_lengths[seat] == len(obs.discards[seat])
+            tedashi_index = history.last_tedashi_index[seat]
+            if tracked and tedashi_index >= 0:
+                tedashi = obs.discards[seat][tedashi_index]
             who.last_tedashi = None if tedashi is None else Tile(tedashi)
             who.river = [
-                River(Tile(t), t == obs.riichi_sutehais[seat], t in called)
-                for t in obs.discards[seat]
+                River(Tile(t),
+                      i == history.declarations[seat] if tracked else t == obs.riichi_sutehais[seat],
+                      i in history.called_discards[seat] if tracked else t in called)
+                for i, t in enumerate(obs.discards[seat])
             ]
             who.melds = [
                 Group(str(m.meld_type).split(".")[-1].lower(), [Tile(t) for t in m.tiles], m)
@@ -121,22 +127,28 @@ class Position:
         responding = any(isinstance(a, Action) and a.action_type == ActionType.PASS for a in actions)
         pending_actor = None
         pending_tile = None
-        if responding and obs.last_discard is not None:
-            pending_tile = Tile(obs.last_discard)
         if responding:
-            for event in reversed(obs.events):
-                parsed = event if isinstance(event, dict) else json.loads(event)
-                if parsed["type"] in ("dahai", "kakan", "ankan"):
-                    pending_actor = parsed["actor"]
-                    if parsed["type"] != "dahai":
-                        pending_tile = Tile(mjai_to_tid(parsed.get("pai") or parsed["consumed"][0]))
-                    break
-        if responding and pending_tile is None:
-            ron = next((action for action in actions
-                        if isinstance(action, Action) and action.action_type == ActionType.RON), None)
-            if ron is not None and ron.tile is not None:
-                pending_tile = Tile(ron.tile)
-                pending_actor = ron.target if pending_actor is None else pending_actor
+            if history.kan_tile is not None:
+                pending_actor, pending_tile = history.kan_actor, Tile(history.kan_tile)
+            elif history.pending_discard is not None:
+                pending_actor, uid = history.pending_discard
+                pending_tile = Tile(obs.last_discard if obs.last_discard is not None else uid)
+            else:
+                # 部分调用者直接从观测构造 Position，未传入完整公开历史。
+                if obs.last_discard is not None:
+                    pending_tile = Tile(obs.last_discard)
+                for event in reversed(obs.events):
+                    parsed = event if isinstance(event, dict) else json.loads(event)
+                    if parsed["type"] in ("dahai", "kakan", "ankan"):
+                        pending_actor = parsed["actor"]
+                        if parsed["type"] != "dahai":
+                            pending_tile = Tile(mjai_to_tid(parsed.get("pai") or parsed["consumed"][0]))
+                        break
+            if pending_actor is None or pending_tile is None:
+                ron = next((action for action in actions
+                            if isinstance(action, Action) and action.action_type == ActionType.RON), None)
+                if ron is not None and ron.tile is not None:
+                    pending_actor, pending_tile = ron.target, Tile(ron.tile)
         return cls(
             obs.player_id, hands, obs.scores, obs.oya, 4 * obs.round_wind + obs.kyoku_index,
             obs.honba, obs.riichi_sticks, [Tile(t) for t in obs.dora_indicators],

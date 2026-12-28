@@ -8,13 +8,15 @@ from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
+from riichienv import Action
+
 from decision.model import PlanningModel
 from decision.planning import PlanningDiscard, SearchConfig
 from decision.state import TurnView
 from replay.houou import iter_games
-from replay.tenhou import read_mjai
+from replay.tenhou import ActionDecision, ParseError, iter_hands, replay_actions_before_events
 from simulator.rules.tiles import Tile
-from simulator import Position
+from simulator import Discard, Position
 
 WINDS = "东南西北"
 
@@ -35,7 +37,12 @@ def presets(pos: Position) -> list[tuple[str, Position]]:
 
 
 def inspect(view: TurnView, points: PlanningDiscard, rank: PlanningDiscard) -> dict:
-    a, b = points.plan(view, explain=True), rank.plan(view, explain=True)
+    game = view.game
+    native = [action for action in game.actions if isinstance(action, Action)]
+    estimates = rank.score_actions(game, native, game.discards, explain=True)
+    best = max(estimates, key=lambda row: (row[0], row[1]))[2]
+    a, b = points.plan(TurnView.from_position(game, collapse_equivalent=False), explain=True), rank.last_plan
+    combined = {action: value for value, _, action in estimates}
     local = {row.action: row for row in a.actions}
     rows = []
     for row in b.actions:
@@ -46,9 +53,13 @@ def inspect(view: TurnView, points: PlanningDiscard, rank: PlanningDiscard) -> d
             "ukeire": card.ukeire, "ron_by_seat": row.by_seat, "any_ron": row.deal_in,
             "points": local[row.action].value - view.game.scores[view.player],
             "rank": 2.5 - row.value, "branches": row.branches,
+            "echo_score": combined[row.action], "echo_best": row.action == best,
             "rank_best": row.action == b.actions[0].action, "points_best": row.action == a.actions[0].action,
         })
+    winner = (Tile(best.uid).name() + (" · 立直" if best.riichi else "")
+              if isinstance(best, Discard) else str(best.action_type).split(".")[-1])
     return {"scores": view.game.scores, "tenpai": b.p_tenpai, "choices": rows,
+            "echo_action": winner, "echo_score": combined[best],
             "differs": a.actions[0].action != b.actions[0].action}
 
 
@@ -56,7 +67,17 @@ def choose_case(args, points, rank):
     logs = (log for log in iter_games(args.parquet) if log.split == "holdout")
     backup = None
     for number, log in enumerate(islice(logs, args.offset, args.offset + args.games), args.offset):
-        decisions, _ = read_mjai(log.events, labels=False)
+        def collect(_, position, choices, shown, event, index, active):
+            if active and isinstance(shown, Discard):
+                return ActionDecision(position, choices, shown, index)
+            return None
+
+        decisions = []
+        for hand in iter_hands(log.events):
+            try:
+                decisions.extend(replay_actions_before_events(hand, collect, active_only=True))
+            except ParseError:
+                continue
         for item in sorted(decisions, key=lambda row: -row.position.kyoku):
             if len(item.position.discards) < 3:
                 continue

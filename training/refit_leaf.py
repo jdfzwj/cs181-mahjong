@@ -4,8 +4,8 @@ import argparse
 import json
 from pathlib import Path
 
-from decision.leaf import LEGACY_FULL_FEATURES, FULL_FEATURES, RankResidual
-from decision.model import load_leaf_value, open_model, schema_v4, schema_v5
+from decision.leaf import LEGACY_FULL_FEATURES, FULL_FEATURES, V5_FULL_FEATURES, RankResidual
+from decision.model import load_leaf_value, open_model, schema_v4, schema_v5, schema_v6, schema_v7
 from decision.predictors import load_predictor
 from decision.value import RANK_FEATURES
 
@@ -39,13 +39,18 @@ def main():
 
     with open_model(args.checkpoint, "rt") as stream:
         weight = json.load(stream)
-    schemas = {4: (schema_v4, len(LEGACY_FULL_FEATURES)), 5: (schema_v5, len(FULL_FEATURES))}
+    schemas = {4: (schema_v4, len(LEGACY_FULL_FEATURES)),
+               5: (schema_v5, len(V5_FULL_FEATURES)),
+               6: (schema_v6, len(FULL_FEATURES)), 7: (schema_v7, len(FULL_FEATURES))}
     if weight["version"] not in schemas or weight["features"] != schemas[weight["version"]][0]():
         parser.error("需要全动作 ECHO 权重")
     models = weight["models"]
     baseline = models["value"]
     with (args.input / "manifest.json").open() as stream:
         manifest = json.load(stream)
+    config = json.loads((args.input / "config.json").read_text())
+    if (config.get("version") == 15) != (weight["version"] in (6, 7)):
+        parser.error("叶子分片与权重的特征版本不同")
     train, val, holdout = ([args.input / path for path in manifest if path.startswith(prefix + "-")]
                            for prefix in ("train", "val", "holdout"))
     if not train or not val or not holdout:

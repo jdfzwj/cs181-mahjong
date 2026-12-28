@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 
 from decision.actions import ACTION_COLUMNS, TOP3_ACTION_COLUMNS
+from decision.events import RESPONSE_FEATURES, RESPONSE_VALUE_FEATURES
 from decision.leaf import FULL_FEATURES, EVENTS
 from decision.payment import BASE_PAYMENT_COLUMNS
 from replay.houou import REVISION, iter_games
@@ -51,13 +52,14 @@ def selection(args):
 
 
 def extract(job):
-    path, games, cached = job
+    path, games, cached, include_top3 = job
     manifest = [(g.deal, g.game_id, g.source) for g in games]
     stats = Counter()
-    columns = {k: [] for k in ("tenpai", "rank", "danger", "leaf", "events", "pay", "top3_action")}
+    columns = {k: [] for k in ("tenpai", "rank", "danger", "leaf", "events", "pay", "top3_action",
+                               "response", "response_value")}
     t_offset = r_offset = 0
     action_group_offset = 0
-    if cached is not None:
+    if cached is not None and cached.is_file():
         with np.load(cached) as data:
             meta = json.loads(str(data["meta"]))
             matches = [g.deal for g in games] == [row[0] for row in meta["games"]]
@@ -69,8 +71,10 @@ def extract(job):
             else:
                 stats["danger_cache_miss"] += 1
                 cached = None
+    else:
+        cached = None
     for g in games:
-        sample = samples_from_game(g, include_threat=cached is None)
+        sample = samples_from_game(g, include_threat=cached is None, include_top3=include_top3)
         stats.update(sample.stats)
         d = sample.threat
         stats.update(candidates=len(d), positive=int(d[:, -1].sum()))
@@ -80,6 +84,8 @@ def extract(job):
             columns["danger"].append(d)
         columns["tenpai"].append(sample.tenpai)
         columns["rank"].append(sample.rank)
+        columns["response"].append(sample.response)
+        columns["response_value"].append(sample.response_value)
         columns["pay"].extend(sample.amounts)
         top3_actions = sample.top3_actions.copy()
         if len(top3_actions):
@@ -101,11 +107,12 @@ def extract(job):
                                     following + r_offset if following >= 0 else -1, final))
         t_offset += len(sample.tenpai)
         r_offset += len(sample.rank)
-    for k in ("tenpai", "rank", "danger", "top3_action"):
+    for k in ("tenpai", "rank", "danger", "top3_action", "response", "response_value"):
         columns[k] = np.concatenate(columns[k])
     for k, width, dtype in (("leaf", len(FULL_FEATURES) + 3, "f4"), ("events", 4, "i4"),
                             ("pay", len(BASE_PAYMENT_COLUMNS) + 1, "f4"),
-                            ("top3_action", len(TOP3_ACTION_COLUMNS) + 2, "f4")):
+                            ("top3_action", len(TOP3_ACTION_COLUMNS) + 2, "f4"),
+                            ("response_value", len(RESPONSE_VALUE_FEATURES) + 1, "f4")):
         columns[k] = np.asarray(columns[k], dtype=dtype).reshape(-1, width)
     if len(columns["leaf"]) != len(columns["events"]):
         raise ValueError("结算和叶子行错位")
@@ -124,20 +131,27 @@ def main():
     parser.add_argument("--reuse-danger", type=Path, help="复用同一分区、同一批次的候选可荣和标签")
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--batch", type=int, default=16)
+    parser.add_argument("--skip-top3", action="store_true", help="只提取 ECHO 所需样本")
     for name, n in zip(PARTS, (100000, 4800, 4800), strict=True):
         parser.add_argument("--" + name, type=int, default=n)
     args = parser.parse_args()
     if min(args.train, args.val, args.holdout, args.workers, args.batch) < 1:
         parser.error("场数、并行度和分批大小均须为正")
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.reuse_danger:
+        prior = json.loads((args.reuse_danger / "config.json").read_text())
+        if prior.get("version") != 15:
+            parser.error("可荣和缓存须由相同的牌谱回放版本生成")
     files = sorted(args.parquet.glob("*.parquet"))
-    config = dict(version=14, revision=REVISION, inputs={p.name: digest(p) for p in files},
+    config = dict(version=16, revision=REVISION, inputs={p.name: digest(p) for p in files},
                   features={"leaf": FULL_FEATURES, "action": ACTION_COLUMNS,
                             "top3_action": TOP3_ACTION_COLUMNS,
                             "payment": BASE_PAYMENT_COLUMNS,
+                            "response": RESPONSE_FEATURES,
+                            "response_value": RESPONSE_VALUE_FEATURES,
                             "action_group": "post-riichi windows, one positive candidate per observation",
                             "action_scope": "a seat remains active after the first opponent reach discard through hand end"},
-                  splits=[args.train, args.val, args.holdout], batch=args.batch)
+                  splits=[args.train, args.val, args.holdout], batch=args.batch, top3=not args.skip_top3)
     header = args.output / "config.json"
     text = json.dumps(config, indent=2)
     if header.exists() and header.read_text() != text:
@@ -152,7 +166,7 @@ def main():
                 if p.exists():
                     continue
                 cached = args.reuse_danger / p.name if args.reuse_danger else None
-                futures[p] = pool.submit(extract, (p, games, cached))
+                futures[p] = pool.submit(extract, (p, games, cached, not args.skip_top3))
             for p, games in batch:
                 if p in futures:
                     meta = futures[p].result()

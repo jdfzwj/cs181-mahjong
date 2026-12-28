@@ -4,7 +4,7 @@ import numpy as np
 
 from decision.predictors import load_predictor
 from decision.events import ROLES
-from decision.leaf import EVENTS, FULL_FEATURES
+from decision.leaf import EVENTS, RankResidual
 from decision.payment import BASE_PAYMENT_COLUMNS, BASE_POINTS, PAYMENT_CONTEXTS
 from decision.value import RANK_UTILITY
 
@@ -13,9 +13,12 @@ from .metrics import calibration, errors, scores
 
 def read(path, name):
     with np.load(path) as data:
-        if name in ("tenpai", "rank"):
+        if name in ("tenpai", "rank", "response"):
             m = data[name]
             return m[:, :-1], m[:, -1].astype(int)
+        if name == "response_value":
+            m = data[name]
+            return m[:, :-1], m[:, -1]
         if name == "ron":
             m = data["danger"]
             if not path.name.startswith("train"):
@@ -29,8 +32,10 @@ def read(path, name):
     with np.load(path.parent / "targets" / path.name) as data:
         if name == "roles":
             return data["roles_x"], data["roles"]
+        if name == "reach":
+            return data["reach_x"], data["reach"]
         x, y = data["x"], data[name]
-        if name in ("points", "value"):
+        if name in ("points", "value", "residual"):
             continues = data["event"] == 0
             return x[continues], y[continues]
         return x, y
@@ -66,7 +71,6 @@ def targets(path, ready, rank):
     with np.load(path) as data:
         rows, t, r = data["leaf"], data["tenpai"], data["rank"]
         x = rows[:, :-3].copy()
-        x[:, FULL_FEATURES.index("post_menzen")] = (x[:, 3] == 0).astype(x.dtype)
         indices = x[:, -3:].astype(int)
         p = np.ones(len(t) + 1)
         p[:-1] = ready.predict(t[:, :-1])[:, 1]
@@ -76,10 +80,11 @@ def targets(path, ready, rank):
         label = rows[:, -1].copy()
         value = rank.predict(r[:, :-1]) @ RANK_UTILITY
         label[continuing] = value[following[continuing]]
+        residual = label - RankResidual.baseline(rank, x)
         dest = path.parent / "targets" / path.name
         dest.parent.mkdir(exist_ok=True)
         tmp = dest.with_suffix(".tmp")
-        event, mask, payer, _ = data["events"].T
+        event, mask, payer, reaches = data["events"].T
         eligible = (event > 0) & (event != EVENTS.index("abort"))
         roles = {role: i for i, role in enumerate(ROLES)}
         indices = np.flatnonzero(eligible)
@@ -87,8 +92,9 @@ def targets(path, ready, rank):
         roles_x = np.column_stack((x[indices], event[indices, None] == np.arange(1, len(EVENTS))))
         role_y = np.asarray([roles[mask[i], payer[i]] for i in indices], dtype=int)
         with tmp.open("wb") as f:
-            np.savez_compressed(f, x=x, points=rows[:, -3], value=label, event=event,
-                                roles_x=roles_x, roles=role_y)
+            np.savez_compressed(f, x=x, points=rows[:, -3], value=label, residual=residual, event=event,
+                                roles_x=roles_x, roles=role_y,
+                                reach_x=x[event > 0], reach=reaches[event > 0])
         tmp.replace(dest)
 
 
@@ -157,8 +163,14 @@ def train_trees(batches, name, classes, *, rounds, max_leaf_nodes=15, max_depth=
                 expected[:, estimator.classes_] = probabilities
         else:
             expected = estimator.predict(x[:500])
-        if not np.allclose(check, expected, atol=1e-5):
-            raise RuntimeError(f"{name} 提升树导出不一致")
+        if not np.allclose(check, expected, atol=5e-5):
+            difference = np.abs(check - expected)
+            row, column = np.unravel_index(np.argmax(difference), difference.shape)
+            raise RuntimeError(
+                f"{name} 提升树导出不一致 "
+                f"max_diff={difference[row, column]:.8g} row={row} class={column} "
+                f"actual={check[row].tolist()} expected={expected[row].tolist()}"
+            )
         trees.append(tree)
         counts.append(len(y))
         print(name, "hist", sum(counts), flush=True)

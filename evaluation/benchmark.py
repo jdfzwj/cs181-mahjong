@@ -10,6 +10,7 @@ from collections import Counter
 from collections.abc import Sequence
 from time import perf_counter_ns
 
+from decision.events import CALL_ACTIONS
 from decision.state import TurnView
 from simulator import Choice, Discard, Match, Policy, Position
 
@@ -26,12 +27,17 @@ class TimedPolicy:
         self.action_types: Counter[str] = Counter()
         self._current = None
 
+    @staticmethod
+    def _hand_record():
+        return {"tags": {}, "decisions": 0, "decision_windows": {},
+                "risk_survival": 1.0, "risk_decisions": 0}
+
     def on_riichi_discarded(self, actor: int) -> None:
         callback = getattr(self.agent, "on_riichi_discarded", None)
         if callback is not None:
             callback(actor)
             if self._current is None and getattr(self.agent, "active", False):
-                self._current = {"tags": {}, "decisions": 0}
+                self._current = self._hand_record()
 
     def react(self, position: Position) -> Choice:
         start = perf_counter_ns()
@@ -45,14 +51,24 @@ class TimedPolicy:
             self.action_types[name] += 1
             self.post_ms.append(self.ms[-1])
             if self._current is None:
-                self._current = {"tags": {}, "decisions": 0}
+                self._current = self._hand_record()
             if not self._current["decisions"]:
                 self._current["tags"] = tags(TurnView.from_position(position))
             self._current["decisions"] += 1
+            windows = self._current["decision_windows"]
+            if position.live_count <= 0:
+                windows.setdefault("末张", Counter())[name] += 1
+            if any(getattr(candidate, "action_type", None) in CALL_ACTIONS for candidate in position.actions):
+                windows.setdefault("可鸣牌", Counter())[name] += 1
             strategy = getattr(self.agent, "agent", None)
             plan = getattr(strategy, "last_plan", None)
             if plan is not None:
                 self.search_nodes += plan.nodes
+                if isinstance(action, Discard):
+                    estimate = next((item for item in plan.actions if item.action == action), None)
+                    if estimate is not None:
+                        self._current["risk_survival"] *= 1 - estimate.deal_in
+                        self._current["risk_decisions"] += 1
         return action
 
     def on_hand_end(self, seat: int, score: int) -> None:

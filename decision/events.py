@@ -11,7 +11,11 @@ from collections import Counter, defaultdict
 from functools import lru_cache
 from itertools import accumulate
 
+from riichienv import Action, ActionType
+
 from simulator import Position
+from simulator.settlement import Table
+from .value import RANK_FEATURES, rank_features
 
 from simulator.settlement import Payment
 from .state import Candidate
@@ -21,6 +25,31 @@ UKEIRE_BANDS = (4, 10)
 ROLES = (*((mask, -1) for mask in range(16)),
          *((mask, payer) for payer in range(4) for mask in range(1, 16)
            if not mask & (1 << payer) and mask.bit_count() <= 2))
+
+CALL_ACTIONS = (ActionType.CHI, ActionType.PON, ActionType.DAIMINKAN)
+CALL_PRIORITY = {"chi": 1, "pon": 2, "daiminkan": 2}
+RESPONSE_FEATURES = ("chi", "pon", "daiminkan", "distance_to_source", "live",
+                     "tile_terminal_or_honor", "tile_aka", "tile_visible",
+                     *(f"riichi_{i}" for i in range(1, 4)),
+                     *(f"open_groups_{i}" for i in range(1, 4)))
+RESPONSE_VALUE_FEATURES = (*RESPONSE_FEATURES, *RANK_FEATURES)
+
+
+def response_features(position: Position, action: Action) -> tuple:
+    from simulator.rules.tiles import is_terminal_or_honor
+
+    tile, source = position.pending_tile, position.pending_actor
+    opponents = [position.players[(position.player + rel) % 4] for rel in (1, 2, 3)]
+    return (*(action.action_type == kind for kind in CALL_ACTIONS),
+            (position.player - source) % 4, position.live_count / 70,
+            is_terminal_or_honor(tile.kind), tile.aka, position.visible_counts()[tile.kind],
+            *(player.riichi for player in opponents), *(len(player.melds) for player in opponents))
+
+
+def response_value_features(position: Position, action: Action) -> tuple:
+    """候选鸣牌被截断时的公开窗口特征与半庄场况。"""
+    return (*response_features(position, action),
+            *rank_features(Table.from_position(position), position.player))
 
 
 def role_features(features, event: int) -> tuple:

@@ -103,15 +103,14 @@ def replay_discards_before_events[T](
             pending = event
             continue
         if kind == "dahai":
-            actor, pai = event["actor"], event["pai"]
+            actor = event["actor"]
             if pending and pending["actor"] != actor:
                 raise ParseError("立直和宣言牌座位不符")
             if not active_only or (history.accepted and not history.accepted & (1 << actor)):
                 obs = env.get_observation(actor)
                 actions = replay_discards(obs)
                 game = Position.from_observation(obs, len(env.wall) - 14, actions, history)
-                shown = next((a for a in actions if tid_to_mjai(a.uid) == pai
-                              and a.riichi == (pending is not None)), None)
+                shown = _choice_for_event(actions, event, pending, obs.drawn_tile)
                 if shown is None:
                     raise ParseError("牌谱弃牌不在合法候选中")
                 row = collect(env, game, shown, double, index)
@@ -121,6 +120,7 @@ def replay_discards_before_events[T](
                 if not env.discards[actor] and not any(env.melds):
                     double.add(actor)
                 env.apply_event(pending)
+                history = history.advance((pending,))
                 pending = None
         env.apply_event(event)
         history = history.advance((event,))
@@ -138,14 +138,17 @@ def _normal_event(event: dict) -> dict:
     return event
 
 
-def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) -> Choice | None:
+def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None,
+                      draw: int | None) -> Choice | None:
     kind = event["type"]
     if kind == "dahai":
         declare = pending is not None
-        return next((choice for choice in choices
-                     if isinstance(choice, Discard)
-                     and choice.riichi == declare
-                     and tid_to_mjai(choice.uid) == event["pai"]), None)
+        options = [choice for choice in choices if isinstance(choice, Discard)
+                   and choice.riichi == declare and tid_to_mjai(choice.uid) == event["pai"]]
+        if options:
+            return next((choice for choice in options
+                         if (choice.uid == draw) == event.get("tsumogiri")), options[0])
+        return None
     target = _normal_event(event)
     candidates = []
     for choice in choices:
@@ -171,7 +174,7 @@ def _choice_for_event(choices: list[Choice], event: dict, pending: dict | None) 
 
 def replay_actions_before_events[T](
     events: list[dict], collect: Callable[[RiichiEnv, Position, list[Choice], Choice, dict, int, bool], T | None],
-    *, active_only: bool = False,
+    *, active_only: bool = False, on_response: Callable | None = None,
 ) -> list[T]:
     """在每个可行动事件前提取完整合法动作集合和真实动作。
 
@@ -193,7 +196,7 @@ def replay_actions_before_events[T](
         if active_only and actor not in active_seats and event["type"] != "hora":
             return
         choices = list(choice_map_from_observation(env, obs))
-        shown = _choice_for_event(choices, event, pending)
+        shown = _choice_for_event(choices, event, pending, obs.drawn_tile)
         if shown is None:
             if event["type"] != "none":
                 raise ParseError(f"完整动作不在合法候选中 {event}")
@@ -249,13 +252,26 @@ def replay_actions_before_events[T](
             break
         if kind not in ("dahai", "ankan", "kakan") or not env.active_players:
             continue
-        following = next((item["type"] for item in events[index + 1:]
-                          if item["type"] not in ("dora", "reach_accepted")), None)
+        following = {}
+        passed = set()
+        for item in events[index + 1:]:
+            if item["type"] == "none":
+                passed.add(item.get("actor"))
+            elif item["type"] not in ("dora", "reach_accepted"):
+                following = item
+                break
         for actor in env.active_players:
-            if actor == event["actor"]:
+            if actor == event["actor"] or actor not in active_seats:
                 continue
-            if following == "tsumo" and actor in active_seats:
-                collect_choice(env.get_observation(actor), {"type": "none", "actor": actor}, index)
+            obs = env.get_observation(actor)
+            if on_response is not None:
+                choices = list(choice_map_from_observation(env, obs))
+                if len(choices) > 1:
+                    position = Position.from_observation(obs, len(env.wall) - 14, choices, history)
+                    on_response(position, index, following)
+            if actor not in passed and (following.get("type") == "tsumo"
+                    or (following.get("type") == "ryukyoku" and len(env.wall) == 14)):
+                collect_choice(obs, {"type": "none", "actor": actor}, index)
     if pending:
         raise ParseError("缺少立直宣言牌")
     return out

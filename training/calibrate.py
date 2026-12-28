@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from decision.model import open_model, schema_v4, schema_v5
+from decision.model import open_model, schema_v4, schema_v5, schema_v6, schema_v7
 from decision.predictors import BinaryCalibration, load_predictor
 from decision.threat import DANGER_FEATURES
 
@@ -91,7 +91,7 @@ def main():
     args = parser.parse_args()
     with open_model(args.checkpoint, "rt") as stream:
         weight = json.load(stream)
-    schemas = {4: schema_v4, 5: schema_v5}
+    schemas = {4: schema_v4, 5: schema_v5, 6: schema_v6, 7: schema_v7}
     if weight["version"] not in schemas or weight["features"] != schemas[weight["version"]]():
         parser.error("需要全动作 ECHO 权重")
     base = weight["models"]["ron"]
@@ -99,6 +99,9 @@ def main():
         parser.error("需要尚未校准的危险度权重")
     with (args.input / "manifest.json").open() as stream:
         manifest = json.load(stream)
+    config = json.loads((args.input / "config.json").read_text())
+    if (config.get("version") == 15) != (weight["version"] in (6, 7)):
+        parser.error("危险度分片与权重的回放版本不同")
     val = sorted(args.input / key for key in manifest if key.startswith("val-"))
     hold = sorted(args.input / key for key in manifest if key.startswith("holdout-"))
     if len(val) < 2 or not hold:

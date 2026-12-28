@@ -5,6 +5,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import hashlib
 from time import monotonic
 
 import numpy as np
@@ -17,7 +18,7 @@ from opponents.top3 import Top3
 from simulator import Match, Policy
 
 from .benchmark import play_match
-from .metrics import group_hands, interval, timing
+from .metrics import deal_in_risk_calibration, group_hands, interval, timing
 from .policies import policy_options, resolve_factory
 from .takeover import TakeoverSeat
 
@@ -32,14 +33,15 @@ def save(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
-def initialize(endpoints, policy_loader, checkpoint, options, top3, directory):
-    global TEACHER, MAKE_HERO, TOP3, DIRECTORY
+def initialize(endpoints, policy_loader, checkpoint, options, variant, top3, directory):
+    global TEACHER, MAKE_HERO, MAKE_VARIANT, TOP3, DIRECTORY
     loader = resolve_factory(policy_loader)
     if checkpoint is not None:
         options = {**options, "checkpoint": checkpoint}
     MAKE_HERO = loader(**options)
     if not callable(MAKE_HERO):
         raise TypeError("本家策略加载器必须返回一个无参策略工厂")
+    MAKE_VARIANT = None if variant is None else loader(**{**options, **variant})
     TEACHER = MortalTeacher()
     TEACHER._engine = Client(endpoints.get())
     TOP3, DIRECTORY = top3, directory
@@ -74,14 +76,19 @@ def play(seed: int, seat: int, agent: Policy | None, *, teacher: MortalTeacher):
 
 
 def run_seed(seed):
-    rows = {name: [] for name in HEROES}
+    rows = {name: [] for name in (*HEROES, "Variant") if name != "Variant" or MAKE_VARIANT is not None}
     for seat in range(4):
         reference = None
         echo = MAKE_HERO()
         if echo is None:
             raise TypeError("本家模型工厂须返回策略实例")
         agents = (echo, None, TOP3, Greedy())
-        for name, agent in zip(HEROES, agents, strict=True):
+        if MAKE_VARIANT is not None:
+            variant = MAKE_VARIANT()
+            if variant is None:
+                raise TypeError("对照模型工厂须返回策略实例")
+            agents = (*agents, variant)
+        for name, agent in zip(rows, agents, strict=True):
             try:
                 row, opening = play(seed, seat, agent, teacher=TEACHER)
             except Exception as exc:
@@ -100,9 +107,14 @@ def policy_stats(rows, ranks, seeds):
     rank = interval(ranks, np.ones(n), seeds)
     hands = sum(row["hands"] for row in rows)
     switch_hands = sum(row["switch_hands"] for row in rows)
+    switched = [hand for row in rows for hand in row.get("switch_details", ())]
     action_types = Counter()
+    windows = {}
     for row in rows:
         action_types.update(row.get("action_types", {}))
+        for hand in row.get("switch_details", ()):
+            for kind, counts in hand.get("decision_windows", {}).items():
+                windows.setdefault(kind, Counter()).update(counts)
     return dict(
         mean_rank=rank["delta"], rank_ci95=rank["ci95"],
         fourth_rate=float(np.mean(ranks == 4)),
@@ -113,15 +125,18 @@ def policy_stats(rows, ranks, seeds):
         switch_win_rate=sum(row["switch_wins"] for row in rows) / switch_hands if switch_hands else None,
         switch_deal_in_rate=sum(row["switch_deal_ins"] for row in rows) / switch_hands if switch_hands else None,
         switch_mean_net=sum(row["switch_net"] for row in rows) / switch_hands if switch_hands else None,
+        switch_deal_in_risk_calibration=deal_in_risk_calibration(switched),
         switch_groups=group_hands([hand for row in rows for hand in row["switch_details"]])
         if all("switch_details" in row for row in rows) else {},
         action_types=dict(action_types),
+        decision_windows=windows,
         timing=timing([ms for row in rows for ms in row["switch_ms"]]),
     )
 
 
-def aggregate(directory, jobs):
-    groups = {name: [] for name in HEROES}
+def aggregate(directory, jobs, names=HEROES, reference_rows=None):
+    groups = {name: [] for name in names}
+    historical = []
     for seed in jobs:
         block = json.loads((directory / f"{seed}.json").read_text())
         if block.keys() != groups.keys():
@@ -131,21 +146,26 @@ def aggregate(directory, jobs):
                     or any(tuple(row["opponents"]) != OPPONENTS for row in rows)):
                 raise RuntimeError(f"本家座位或对手不一致 {seed=} {name=}")
             groups[name].extend(rows)
+        if reference_rows is not None:
+            baseline = json.loads((reference_rows / f"{seed}.json").read_text())
+            if isinstance(baseline, dict):
+                baseline = baseline["ECHO"]
+            if [row["hero_seat"] for row in baseline] != list(range(4)):
+                raise ValueError(f"历史本家座位不一致 {seed=}")
+            historical.extend(baseline)
+    if historical:
+        groups["Historical"] = historical
     seeds = np.repeat(jobs, 4)
     ranks = {name: np.array([row["hero_rank"] for row in rows]) for name, rows in groups.items()}
+    scores = {name: np.array([row["hero_score"] for row in rows]) for name, rows in groups.items()}
+    pairs = [("ECHO", name) for name in groups if name != "ECHO"]
+    if "Variant" in groups and "Historical" in groups:
+        pairs.append(("Variant", "Historical"))
     weights = np.ones(len(seeds))
     return dict(
         policies={name: policy_stats(rows, ranks[name], seeds) for name, rows in groups.items()},
-        rank_differences={f"ECHO - {name}": interval(ranks["ECHO"] - ranks[name], weights, seeds)
-                          for name in BASELINES},
-        score_differences={
-            f"ECHO - {name}": interval(
-                np.array([row["hero_score"] for row in groups["ECHO"]])
-                - np.array([row["hero_score"] for row in groups[name]]),
-                weights, seeds,
-            )
-            for name in BASELINES
-        },
+        rank_differences={f"{a} - {b}": interval(ranks[a] - ranks[b], weights, seeds) for a, b in pairs},
+        score_differences={f"{a} - {b}": interval(scores[a] - scores[b], weights, seeds) for a, b in pairs},
     )
 
 
@@ -154,6 +174,8 @@ def main():
     parser.add_argument("--policy-loader", required=True, help="本家策略加载器 模块:名称，返回无参策略工厂")
     parser.add_argument("--checkpoint", "--model", type=Path, help="交给本家策略加载器的权重路径")
     parser.add_argument("--policy-options", default="{}", help="本家策略加载器的 JSON 关键字参数")
+    parser.add_argument("--variant-options", help="用同一模型和指定参数额外跑一个配对版本")
+    parser.add_argument("--reference-rows", type=Path, help="相同种子与接管规则的历史逐场结果")
     parser.add_argument("--top3", type=Path, default=Path("data/models/top3-70e11de.pt"))
     parser.add_argument("--top3-actions", type=Path, default=Path("data/models/top3-action.json.gz"),
                         help="完整动作 Top3 权重")
@@ -167,6 +189,7 @@ def main():
         parser.error("需要非负起始种子、至少一个种子和正数进程数")
     try:
         options = policy_options(args.policy_options)
+        variant = policy_options(args.variant_options) if args.variant_options is not None else None
         resolve_factory(args.policy_loader)
     except (ValueError, ImportError, AttributeError, TypeError) as exc:
         parser.error(str(exc))
@@ -179,9 +202,16 @@ def main():
         evaluation="full-action-after-opponent-reach-discard",
         seeds=jobs, workers=args.workers, device=args.device, rules="tenhou",
         echo=hero, top3=str(args.top3), top3_actions=str(args.top3_actions) if args.top3_actions else None,
-        opponents=list(OPPONENTS), hero_policies=list(HEROES),
+        opponents=list(OPPONENTS), hero_policies=list(HEROES if variant is None else (*HEROES, "Variant")),
+        variant=variant, reference_rows=str(args.reference_rows) if args.reference_rows else None,
         forest=os.environ.get("CS181_FOREST"),
     )
+    inputs = {"echo": args.checkpoint, "top3": args.top3, "top3_actions": args.top3_actions}
+    setup["weights"] = {}
+    for name, path in inputs.items():
+        if path is not None:
+            with path.open("rb") as stream:
+                setup["weights"][name] = hashlib.file_digest(stream, "sha256").hexdigest()
     directory = root / "rows"
     directory.mkdir(parents=True, exist_ok=True)
     manifest = root / "manifest.json"
@@ -192,13 +222,14 @@ def main():
     print(f"剩余 {len(todo)} / {len(jobs)} 个种子", flush=True)
     if todo:
         started = monotonic()
-        worker_args = (args.policy_loader, args.checkpoint, options,
+        worker_args = (args.policy_loader, args.checkpoint, options, variant,
                        Top3.load(args.top3, args.top3_actions), directory)
         work = parallel(todo, run_seed, initialize,
                         worker_args, args.workers, args.device)
         for i, seed in enumerate(work, 1):
             print(f"{i}/{len(todo)} 种子完成，{seed}，{monotonic() - started:.1f} 秒", flush=True)
-    result = dict(games_per_policy=4 * len(jobs), **aggregate(directory, jobs), manifest=setup)
+    result = dict(games_per_policy=4 * len(jobs),
+                  **aggregate(directory, jobs, setup["hero_policies"], args.reference_rows), manifest=setup)
     save(root / "report.json", result)
 
 

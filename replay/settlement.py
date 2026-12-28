@@ -98,9 +98,10 @@ def settle_hand(events: list[dict], following: Table | None) -> RecordedHand:
                     for seat in range(4):
                         honba[seat] += 300 if seat == actor else -100
                 else:
-                    honba[actor] += 300
-                    honba[target] -= 300
-                    amounts.append((actor, old[target] - scores[target] - 300 * start.honba))
+                    bonus = 300 if len(wins) == 1 else 0
+                    honba[actor] += bonus
+                    honba[target] -= bonus
+                    amounts.append((actor, old[target] - scores[target] - bonus * start.honba))
                 sticks = 0
             elif draws < 70 - kans:
                 # 部分转换来源没有流局原因。用耗尽的摸牌数区分中途流局。

@@ -16,7 +16,6 @@ from decision.leaf import EVENTS
 from decision.model import open_model
 from decision.predictors import load_predictor
 
-from .fit import save
 from .metrics import scores
 from .stream import read, train
 
@@ -52,6 +51,21 @@ def _fit_blend(logistic: np.ndarray, hist: np.ndarray, labels: np.ndarray) -> fl
     losses = [scores(labels, (1.0 - value) * logistic + value * hist)["log_loss"]
               for value in candidates]
     return float(candidates[int(np.argmin(losses))])
+
+
+def calibrated_candidates(candidates, fit_x, fit_y):
+    """已有预测器上拟合两个标量，输出与在线加载格式一致的候选。"""
+    width = fit_x.shape[1]
+    logistic, hist = (load_predictor(candidates[name], width, len(EVENTS)).predict(fit_x)
+                      for name in ("logistic", "hist"))
+    temperature = _fit_temperature(hist, fit_y)
+    blend = _fit_blend(logistic, hist, fit_y)
+    return {
+        "hist_temperature": dict(kind="probability_temperature",
+                                 data=dict(predictor=candidates["hist"], temperature=temperature)),
+        "logistic_hist_blend": dict(kind="ensemble", data=dict(
+            models=[candidates["logistic"], candidates["hist"]], counts=[1 - blend, blend])),
+    }
 
 
 def _class_report(labels: np.ndarray, probability: np.ndarray) -> dict:
@@ -101,6 +115,8 @@ def _measure(labels: np.ndarray, probability: np.ndarray) -> dict:
 
 
 def main() -> None:
+    from .fit import save
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, required=True, help="已有训练特征分片目录")
     parser.add_argument("--checkpoint", type=Path, required=True, help="当前 ECHO 规划权重")
@@ -206,6 +222,9 @@ def main() -> None:
                     "counts": [1.0 - weight, weight],
                 },
             }
+        elif selected == "hist_temperature":
+            selected_payload = dict(kind="probability_temperature", data=dict(
+                predictor=candidates["hist"], temperature=reports[selected]["parameters"]["temperature"]))
         else:
             parser.error(f"当前不能写出选中的事件模型 {selected}")
         checkpoint["models"]["event"] = selected_payload

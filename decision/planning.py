@@ -22,7 +22,8 @@ from simulator import Discard, Position
 
 from simulator.settlement import Payment, Table
 
-from .events import ROLES, context, representative, role_allowed, role_features
+from .events import (CALL_ACTIONS, ROLES, context, representative, response_features,
+                     response_value_features, role_allowed, role_features)
 from .actions import after_call, features as action_features, native_action_score
 from .leaf import EVENTS, LeafFeatures
 from .model import PlanningModel
@@ -37,10 +38,15 @@ from .value import OutcomeValue
 class SearchConfig:
     payment_samples: int = 16
     call_lookahead: bool = True
+    point_weight: float = 0.0
+    use_blocked_call_value: bool = True
+    use_risk_calibration: bool = True
 
     def __post_init__(self):
         if self.payment_samples < 1:
             raise ValueError("支付分支采样数必须为正")
+        if not np.isfinite(self.point_weight) or self.point_weight < 0:
+            raise ValueError("点数权重须为有限非负数")
 
 
 @dataclass
@@ -60,9 +66,12 @@ class Plan:
     p_tenpai: tuple[float, ...]
 
 
-def _accepted(pos: Position) -> int:
-    mask = pos.history.accepted
+def _relative_mask(pos: Position, mask: int) -> int:
     return ((mask >> pos.player) | (mask << (4 - pos.player))) & 15
+
+
+def _accepted(pos: Position) -> int:
+    return _relative_mask(pos, pos.history.accepted)
 
 
 EVENT_ROLES = tuple(
@@ -71,8 +80,8 @@ EVENT_ROLES = tuple(
     for name in EVENTS[1:-1]
 )
 TERMINAL_ACTIONS = (ActionType.RON, ActionType.TSUMO, ActionType.KYUSHU_KYUHAI)
-POINT_WEIGHT_INITIAL = 2e-6
 POINT_WEIGHT_DECAY = 0.75
+CONTINUE, HERO_WIN, _, _, _, DRAW, ABORT = range(len(EVENTS))
 
 
 class _Search:
@@ -84,7 +93,7 @@ class _Search:
         self.evaluate = outcomes.evaluate if outcomes is not None else OutcomeValue(model.rank, objective, player)
         self.outcomes_points = None
         self.evaluate_points = None
-        if outcomes is not None and objective == "rank":
+        if outcomes is not None and objective == "rank" and config.point_weight:
             self.evaluate_points = OutcomeValue(model.rank, "points", player)
             self.outcomes_points = LearnedOutcomes(outcomes.model, self.evaluate_points)
         self.nodes = 0
@@ -104,20 +113,22 @@ class _Search:
             ordered = view.actions
         if view not in self._predictions:
             tiles = [view.describe(action).tile for action in view.actions]
-            ready, risk = self.model.threat.estimate(pos, tiles)
+            ready, risk = self.model.threat.estimate(
+                pos, tiles, use_calibration=self.config.use_risk_calibration,
+            )
             leaf = self.model.leaf
             values = point_values = events = [None] * len(tiles)
             expand = self.model.roles is not None
             if leaf is not None:
                 x = LeafFeatures(view).matrix(
                     view.actions, ready, full=self.model.roles is not None,
-                    extended=leaf.extended,
+                    extended=leaf.extended, corrected=leaf.corrected,
                 )
                 values = leaf.values(x, self.objective, table.scores[self.player])
                 if self.outcomes_points is not None:
                     point_values = leaf.values(x, "points", table.scores[self.player])
                 if expand:
-                    events = self.forecast(x)
+                    events = self.forecast(pos, view.actions, x)
             learned = (self.learned_scores(pos, view.actions, values, events, risk, tiles, point_values)
                        if self.outcomes is not None else [None] * len(tiles))
             predictions = zip(risk, values, point_values, events, learned, strict=True)
@@ -141,21 +152,53 @@ class _Search:
 
         return sorted(estimates, key=sort_key), tuple(map(float, ready))
 
-    def forecast(self, rows: np.ndarray):
+    def forecast(self, pos: Position, actions, rows: np.ndarray):
         chances = self.model.leaf.event.predict(rows)
         if self.model.roles is None:
-            return list(zip(chances, [None] * len(rows), strict=True))
+            return list(zip(chances, [None] * len(rows), [None] * len(rows), strict=True))
+        deposits = [None] * len(rows)
+        if self.model.leaf.corrected:
+            chances[:, HERO_WIN] = 0
+            chances /= chances.sum(axis=1, keepdims=True)
+            deposits = self.model.reach.predict(rows)
+            for action, chance in zip(actions, chances, strict=True):
+                final_discard = isinstance(action, Discard) or (
+                    action.action_type == ActionType.PASS and pos.history.pending_discard is not None)
+                pending = _accepted(pos) | _relative_mask(pos, pos.history.pending_reach)
+                if isinstance(action, Discard) and action.riichi:
+                    pending |= 1
+                if final_discard and (pos.live_count <= 0 or pending == 15):
+                    chance[:] = 0
+                    chance[ABORT if pending == 15 else DRAW] = 1
         categories = range(1, len(EVENTS) - 1)
         features = [role_features(row, i) for row in rows for i in categories]
         roles = self.model.roles.predict(features).reshape(len(rows), len(categories), len(ROLES))
-        return list(zip(chances, roles, strict=True))
+        return list(zip(chances, roles, deposits, strict=True))
+
+    def _deposit_options(self, pos, action, predictions):
+        if predictions is None:
+            return ((0, 1.0),)
+        fixed = _relative_mask(pos, pos.history.pending_reach)
+        forbidden = _accepted(pos) | 1
+        final = pos.live_count <= 0
+        if final:
+            return ((fixed, 1.0),)
+        probabilities = Counter()
+        for mask, probability in enumerate(predictions):
+            if probability:
+                probabilities[(mask & ~forbidden) | fixed] += float(probability)
+        options = probabilities.most_common(2)
+        if len(options) == 2 and options[1][1] < 0.05:
+            options = options[:1]
+        total = sum(probability for _, probability in options)
+        return tuple((mask, probability / total) for mask, probability in options)
 
     def _learned_inputs(self, pos, actions, forecasts, risks, tiles):
         """构造一次机会节点的共享分支，避免顺位和点数目标重复建树。"""
         immediate, terminal = [], []
         relative_seats = [(pos.player + offset) % 4 for offset in (1, 2, 3)]
         for i, (action, forecast) in enumerate(zip(actions, forecasts, strict=True)):
-            probabilities, roles = forecast
+            probabilities, roles, deposits = forecast
             now = []
             if risks is not None:
                 risks_by_seat = risks[i, relative_seats]
@@ -169,22 +212,28 @@ class _Search:
             immediate.append(now)
 
             declare = isinstance(action, Discard) and action.riichi
+            reaches = self._deposit_options(pos, action, deposits)
             later, fallback = [], 0.
             for name, weight, valid, estimate in zip(EVENTS[1:-1], probabilities[1:-1],
                                                      EVENT_ROLES, roles, strict=True):
                 if not weight:
                     continue
-                entries = [(float(estimate[index]), mask, payer) for index, mask, payer in valid
-                           if estimate[index] > 0]
-                total = sum(p for p, _, _ in entries)
-                if total:
-                    kind = "draw" if name == "draw" else "win"
-                    later.extend((weight * p / total, (Result(kind, mask, payer, declare), None))
-                                 for p, mask, payer in entries)
-                else:
-                    fallback += weight
-            if probabilities[-1]:
-                later.append((probabilities[-1], (Result("abort", declare=declare), None)))
+                for reach_mask, reach_probability in reaches:
+                    required = (_accepted(pos) | reach_mask | int(declare)) if deposits is not None else 0
+                    entries = [(float(estimate[index]), mask, payer) for index, mask, payer in valid
+                               if name != "draw" or mask & required == required]
+                    total = sum(p for p, _, _ in entries)
+                    mass = weight * reach_probability
+                    if total:
+                        kind = "draw" if name == "draw" else "win"
+                        later.extend((mass * p / total, (Result(kind, mask, payer, declare, reach_mask), None))
+                                     for p, mask, payer in entries if p)
+                    elif name == "draw" and deposits is not None:
+                        later.append((mass, (Result("draw", required, declare=declare, reaches=reach_mask), None)))
+                    else:
+                        fallback += mass
+            later.extend((probabilities[ABORT] * chance, (Result("abort", declare=declare, reaches=mask), None))
+                         for mask, chance in reaches if probabilities[ABORT])
             terminal.append((later, fallback))
 
         requests = [result for group in immediate for _, result in group]
@@ -194,11 +243,11 @@ class _Search:
     @staticmethod
     def _assemble_scores(immediate, terminal, forecasts, leaves, values):
         estimates = []
-        for index, (now, (later, fallback), (probabilities, _)) in enumerate(
+        for index, (now, (later, fallback), (probabilities, _, _)) in enumerate(
                 zip(immediate, terminal, forecasts, strict=True)):
             scores = {name: float(p) for name, p in zip(EVENTS[1:], probabilities[1:], strict=True)}
             estimates.append((sum(p * values[result] for p, result in now),
-                              float(probabilities[0]),
+                              float(probabilities[CONTINUE]),
                               float(fallback * leaves[index] +
                                     sum(p * values[result] for p, result in later)), scores))
         return estimates
@@ -340,7 +389,7 @@ class PlanningDiscard(DiscardPolicy):
     def _point_weight(self, game: Position) -> float:
         if self.objective != "rank":
             return 0.0
-        return POINT_WEIGHT_INITIAL * POINT_WEIGHT_DECAY ** min(game.kyoku, 8)
+        return self.config.point_weight * POINT_WEIGHT_DECAY ** min(game.kyoku, 8)
 
     def _combined_value(self, game: Position, rank: float, points: float | None) -> float:
         return float(rank if points is None else rank + self._point_weight(game) * points)
@@ -351,9 +400,12 @@ class PlanningDiscard(DiscardPolicy):
         learned = []
         for action in actions:
             kind = action.action_type
+            if kind == ActionType.RON and self.model.response is not None:
+                # 同一窗口的其他荣和会改变本家和牌后的结算。
+                continue
             if kind in TERMINAL_ACTIONS:
                 estimates[action] = self._terminal_values(game, action, search)
-            elif self.config.call_lookahead and search.outcomes is not None and kind in (ActionType.CHI, ActionType.PON):
+            elif (self.config.call_lookahead or self.model.response is not None) and search.outcomes is not None and kind in (ActionType.CHI, ActionType.PON):
                 called = TurnView.from_position(after_call(game, action))
                 # 副露和必选的随手弃牌属于同一次前瞻，不经过对手摸牌。
                 plan = search.run(called)
@@ -377,7 +429,7 @@ class PlanningDiscard(DiscardPolicy):
             leaf = LeafFeatures(view)
             rows = leaf.matrix(
                 learned, self.model.threat.ready(game), full=search.outcomes is not None,
-                extended=self.model.leaf.extended,
+                extended=self.model.leaf.extended, corrected=self.model.leaf.corrected,
             )
             values = self.model.leaf.values(rows, self.objective, table.scores[game.player])
             point_values = (
@@ -386,7 +438,7 @@ class PlanningDiscard(DiscardPolicy):
             )
             if search.outcomes is not None:
                 transitions = search.learned_scores(
-                    game, learned, values, search.forecast(rows), point_leaves=point_values,
+                    game, learned, values, search.forecast(game, learned, rows), point_leaves=point_values,
                 )
                 if search.outcomes_points is not None:
                     rank_values, expected_points = [], []
@@ -402,7 +454,68 @@ class PlanningDiscard(DiscardPolicy):
                               for value, (_, continuing, terminal, _) in zip(values, transitions, strict=True)]
             estimates.update({action: (float(rank), None if points is None else float(points))
                               for action, rank, points in zip(learned, values, point_values, strict=True)})
+        if self.model.response is not None and game.pending_actor is not None and game.pending_tile is not None:
+            self._resolve_responses(game, actions, search, estimates)
         return estimates
+
+    def _resolve_responses(self, game, actions, search, estimates):
+        """同一张待响应牌先结算他家荣和，再考虑鸣牌优先级。"""
+        skipped = next((action for action in actions if action.action_type == ActionType.PASS), None)
+        if skipped is None:
+            return
+        calls = [action for action in actions if action.action_type in CALL_ACTIONS]
+        if calls:
+            probabilities = self.model.response.predict([response_features(game, action) for action in calls])
+            for action, chance in zip(calls, probabilities[:, 1], strict=True):
+                success_rank, success_points = estimates[action]
+                if self.config.use_blocked_call_value and self.model.response_value is not None:
+                    blocked_rank = float(np.clip(self.model.response_value.predict(
+                        [response_value_features(game, action)]
+                    )[0], -1.5, 1.5))
+                else:
+                    blocked_rank = estimates[skipped][0]
+                blocked_points = estimates[skipped][1]
+                mixed_points = (None if success_points is None or blocked_points is None else
+                                (1 - chance) * success_points + chance * blocked_points)
+                estimates[action] = ((1 - chance) * success_rank + chance * blocked_rank, mixed_points)
+        tile = game.pending_tile
+        source = game.pending_actor
+        _, risk = self.model.threat.estimate(
+            game, [tile], use_calibration=self.config.use_risk_calibration,
+        )
+        distribution = {0: 1.0}
+        for seat in range(4):
+            if seat in (game.player, source):
+                continue
+            p = risk[0, seat]
+            bit = 1 << ((seat - game.player) % 4)
+            distribution = {mask: weight for current, probability in distribution.items()
+                            for mask, weight in ((current, probability * (1 - p)), (current | bit, probability * p))
+                            if weight}
+        payer = (source - game.player) % 4
+        branches = {(Result("win", mask, payer), tile): chance
+                    for mask, chance in distribution.items() if mask}
+        ron = next((action for action in actions if action.action_type == ActionType.RON), None)
+        if not branches and ron is None:
+            return
+        evaluators = (search.evaluate,) if search.evaluate_points is None else (search.evaluate, search.evaluate_points)
+        claims, visible = {}, None
+        if ron is not None:
+            _, _, visible = self._visible_payment(game, ron)
+            for mask, chance in distribution.items():
+                result = Result("abort") if mask.bit_count() == 2 else Result("win", mask | 1, payer)
+                claims[result, tile] = chance
+        values = search.outcomes.values_multi(game, Table.from_position(game), _accepted(game),
+                                              (*branches, *claims), evaluators, visible_ron=visible)
+        now = tuple(sum(chance * row[key] for key, chance in branches.items()) for row in values)
+        survive = distribution.get(0, 0.)
+        for action in [skipped, *calls]:
+            estimates[action] = tuple(
+                value + survive * estimates[action][i] for i, value in enumerate(now)
+            ) + ((None,) if len(now) == 1 else ())
+        if ron is not None:
+            scores = tuple(sum(chance * row[key] for key, chance in claims.items()) for row in values)
+            estimates[ron] = scores if len(scores) == 2 else (scores[0], None)
 
     def _terminal_values(self, game: Position, action: Action, search: _Search) -> tuple[float, float | None]:
         rank = self._terminal_value(game, action, search.evaluate)
@@ -417,6 +530,12 @@ class PlanningDiscard(DiscardPolicy):
             payment = Payment("abort", -1, True, (0, 0, 0, 0))
             return evaluate.many(table, [payment.apply(table, game.player, accepted, False)])[0]
 
+        _, payer, amounts = self._visible_payment(game, action)
+        settlements = [win_payment(game, game.player, payer, base).apply(table, game.player, accepted, False)
+                       for _, base in amounts]
+        return sum(p * value for (p, _), value in zip(amounts, evaluate.many(table, settlements), strict=True))
+
+    def _visible_payment(self, game: Position, action: Action):
         tsumo = action.action_type == ActionType.TSUMO
         tile = action.tile if action.tile is not None else (
             game.draw if tsumo else game.pending_tile.uid if game.pending_tile is not None else None
@@ -434,16 +553,20 @@ class PlanningDiscard(DiscardPolicy):
             allowed = ura_base_points(game, Tile(tile), result, tsumo=tsumo)
             amounts = self.model.payment.distribution(game, game.player, payer, Tile(tile),
                                                       allowed, minimum)
-        settlements = [win_payment(game, game.player, payer, base).apply(table, game.player, accepted, False)
-                       for _, base in amounts]
-        return sum(p * value for (p, _), value in zip(amounts, evaluate.many(table, settlements), strict=True))
+        return tile, payer, amounts
 
     def choose_all(self, game: Position, native: list[Action],
                    discards: list[Discard]) -> Discard | Action | None:
         self.last_plan = None
         if len(game.actions) == 1:
             return game.actions[0]
-        search = self._search(game)
+        estimates = self.score_actions(game, native, discards)
+        return max(estimates, key=lambda item: (item[0], item[1]))[2] if estimates else None
+
+    def score_actions(self, game: Position, native: list[Action], discards: list[Discard], *,
+                      explain: bool = False) -> list[tuple[float, int, Discard | Action]]:
+        self.last_plan = None
+        search = self._search(game, explain=explain)
         estimates: list[tuple[float, int, Discard | Action]] = []
         choices = [*discards, *native]
         action_probabilities = {}
@@ -472,10 +595,7 @@ class PlanningDiscard(DiscardPolicy):
                 if action.action_type not in TERMINAL_ACTIONS:
                     value += 0.025 * action_probabilities.get(action, 0.)
                 estimates.append((float(value), 0, action))
-        if not estimates:
-            return None
-        # 同效用时保留弃牌，弃牌之间沿用搜索的牌效排序。
-        return max(estimates, key=lambda item: (item[0], item[1]))[2]
+        return estimates
 
     def choose(self, view: TurnView) -> Discard:
         self.last_plan = self.plan(view)

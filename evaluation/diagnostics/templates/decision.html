@@ -89,6 +89,7 @@ function render(i){
   el("seats").replaceChildren(...players);
   el("pick-rank").textContent=name(scene.choices.find(row=>row.rank_best));
   el("pick-points").textContent=name(scene.choices.find(row=>row.points_best));
+  el("note").textContent=`ECHO 实际选择 ${scene.echo_action} · 组合效用 ${scene.echo_score.toFixed(6)}。点数和顺位列分别按各自目标计算。来源 ${data.source} · 留出牌谱 ${data.game}。`;
   el("choices").replaceChildren(...scene.choices.map(row=>{
     const tr=make("tr");tr.dataset.action=row.id;
     const th=make("th");th.scope="row";
