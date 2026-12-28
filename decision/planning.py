@@ -371,6 +371,7 @@ class PlanningDiscard(DiscardPolicy):
     def __init__(self, model: PlanningModel, config: SearchConfig | None = None, objective: str = "rank"):
         self.model, self.config, self.objective = model, config or SearchConfig(), objective
         self.last_plan: Plan | None = None
+        self.last_action_scores: dict[Choice, float] = {}
         self._table: tuple[int, Table] | None = None
         self._outcomes: LearnedOutcomes | None = None
 
@@ -558,9 +559,11 @@ class PlanningDiscard(DiscardPolicy):
     def choose_all(self, game: Position, native: list[Action],
                    discards: list[Discard]) -> Discard | Action | None:
         self.last_plan = None
+        self.last_action_scores = {}
         if len(game.actions) == 1:
             return game.actions[0]
         estimates = self.score_actions(game, native, discards)
+        self.last_action_scores = {action: float(value) for value, _, action in estimates}
         return max(estimates, key=lambda item: (item[0], item[1]))[2] if estimates else None
 
     def score_actions(self, game: Position, native: list[Action], discards: list[Discard], *,

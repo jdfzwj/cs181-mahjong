@@ -156,6 +156,33 @@ class Match:
         while True:
             choices = {seat: agents[seat].react(pos) for seat, pos in self.positions.items()}
             result = self.step(choices, on_riichi_discarded=callback)
+            legal_ron = {
+                position.pending_actor
+                for position in self.positions.values()
+                if position.pending_actor is not None
+                and any(isinstance(action, Action) and action.action_type == ActionType.RON
+                        for action in position.actions)
+            }
+            if result is not None:
+                legal_ron.update(
+                    event["target"] for event in result.events
+                    if event["type"] == "hora" and event.get("target") is not None
+                )
+                immediate_settlement = {
+                    "kyoku": result.kyoku,
+                    "honba": result.honba,
+                    "scores": list(result.scores),
+                    "events": [
+                        {key: event[key] for key in ("type", "actor", "target") if key in event}
+                        for event in result.events
+                    ],
+                }
+            else:
+                immediate_settlement = None
+            for seat, agent in enumerate(agents):
+                on_step = getattr(agent, "on_step", None)
+                if on_step is not None and seat in choices:
+                    on_step(choices[seat], seat in legal_ron, immediate_settlement)
             if result is not None:
                 for seat, agent in enumerate(agents):
                     callback = getattr(agent, "on_hand_end", None)

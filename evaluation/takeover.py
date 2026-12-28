@@ -58,3 +58,36 @@ class TakeoverSeat(MortalSeat):
         callback = getattr(self.agent, "on_hand_end", None)
         if callback:
             callback(seat, score)
+
+
+class LineupSeat(MortalSeat):
+    """当前小局触发前跟随 Mortal，触发后切换到指定对手策略。"""
+
+    def __init__(self, match: Match, teacher: MortalTeacher, agent: Policy | None,
+                 *, hero_seat: int):
+        super().__init__(match, teacher)
+        self.agent = agent
+        self.hero_seat = hero_seat
+        self.active = False
+
+    def on_riichi_discarded(self, actor: int) -> None:
+        if actor != self.hero_seat:
+            self.active = True
+
+    def react(self, position: Position) -> Choice:
+        if not self.active or self.agent is None:
+            return super().react(position)
+        seat = position.player
+        self.teacher.observe(self.match.observations[seat], act=False)
+        action = self.agent.react(position)
+        if action not in position.actions:
+            raise ValueError("阵容策略必须返回当前合法动作")
+        if isinstance(action, Discard) and action.riichi:
+            self.teacher.declare(seat, act=False)
+        return action
+
+    def on_hand_end(self, seat: int, score: int) -> None:
+        self.active = False
+        callback = getattr(self.agent, "on_hand_end", None)
+        if callback:
+            callback(seat, score)
